@@ -19,6 +19,10 @@ Sibling of `guap-ai` (Plane 1). Trains open-weight code-analysis models on Colab
 ## 3. Streams & evaluation
 - Stream A and Stream B models are trained, versioned and published separately, then scored on the same eval suite. Deduplicate all training data against eval sets (PrimeVul, Multi-SWE-bench, CWEval, time-split clippy).
 
+## 3a. Antigravity CLI inside Colab
+- When `agy` runs in a Colab terminal, follow `.agents/skills/guap-code-colab/SKILL.md`. It may run, watch, debug and report on training. It must **never** author, edit or label training data, or set provenance fields (`record_class`, `generator`, `teacher_model`, `verdict`), because its outputs are proprietary-model outputs.
+- The notebook links `AGENTS.md` and `.agents/` into `/content`. Keep the skill and these rules free of personal host paths, since they ship inside the HF tooling bundle.
+
 ## 4. Repo hygiene
 - Tests: `python -m unittest discover -s tests -v` (stdlib only).
 - Never `git push` without explicit user approval. Release tags follow GUAP `YYYY.MM.DD-<h4>`.

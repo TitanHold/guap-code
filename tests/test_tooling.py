@@ -65,6 +65,29 @@ class ToolingTests(unittest.TestCase):
             src = "".join("".join(c["source"]) for c in data["cells"] if c["cell_type"] == "code")
             self.assertNotIn("drive.mount", src, nb.name)
 
+    def test_notebook_code_cells_compile(self):
+        import re
+        for nb in (REPO_ROOT / "notebooks").glob("*.ipynb"):
+            data = json.loads(nb.read_text(encoding="utf-8"))
+            for i, cell in enumerate(c for c in data["cells"] if c["cell_type"] == "code"):
+                # IPython shell escapes (`!cmd`, possibly indented) -> `pass` for a pure-Python syntax check
+                py = re.sub(r"^(\s*)!.*$", r"\1pass", "".join(cell["source"]), flags=re.MULTILINE)
+                compile(py, f"{nb.name}[{i}]", "exec")
+
+    def test_agy_skill_and_tooling_bundle(self):
+        for rel in ("AGENTS.md", "README.md", ".agents/skills/guap-code-colab/SKILL.md"):
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8").lower()
+            for needle in ("c:\\users\\", "c:/users/", "/home/", "antiworkspace"):
+                self.assertNotIn(needle, text, f"personal host path in shipped file {rel}")
+        skill = (REPO_ROOT / ".agents" / "skills" / "guap-code-colab" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertTrue(skill.startswith("---\nname: guap-code-colab\ndescription: "))
+        self.assertIn("Never generate, rewrite, label", skill)
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        import hf_stage  # noqa: E402
+        for item in ("AGENTS.md", ".agents", "guap_code", "config", "licenses", "requirements-colab.txt"):
+            self.assertIn(item, hf_stage.TOOLING)
+            self.assertTrue((REPO_ROOT / item).exists(), item)
+
     @unittest.skipUnless((GUAP_AI / "antigravity" / "config" / "tos-policy.json").exists(), "guap-ai sibling absent")
     def test_policy_parity_with_guap_ai(self):
         r = self._run("scripts/check_policy_parity.py")

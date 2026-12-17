@@ -169,7 +169,8 @@ def parse_poll(text: str) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--stream", choices=["A", "B"], required=True)
-    p.add_argument("--gpu", choices=GPUS, default="A100")
+    p.add_argument("--gpu", default="A100,H100,G4,L4",
+                   help="GPU or comma-separated fallback order, tried in turn on capacity errors (T4, L4, G4, A100, H100)")
     p.add_argument("--high-mem", action="store_true")
     p.add_argument("--run-name", required=True)
     p.add_argument("--session", default="")
@@ -212,9 +213,32 @@ def main(argv: list[str] | None = None) -> int:
     created = False
     try:
         before = sample("before")
-        new_args = ["new", "-s", session, "--gpu", a.gpu] + (["--high-mem"] if a.high_mem else [])
-        print(colab.run(*new_args, timeout=1800), flush=True)
-        created = True
+        gpus = [g.strip().upper() for g in a.gpu.split(",") if g.strip()]
+        bad = [g for g in gpus if g not in GPUS]
+        if bad or not gpus:
+            raise SystemExit(f"Unsupported GPU(s) {bad}; choose from {GPUS}")
+        last_err: Exception | None = None
+        for gpu in gpus:
+            new_args = ["new", "-s", session, "--gpu", gpu] + (["--high-mem"] if a.high_mem else [])
+            try:
+                print(colab.run(*new_args, timeout=1800), flush=True)
+            except RuntimeError as exc:
+                last_err = exc
+                msg = str(exc).lower()
+                if any(k in msg for k in ("503", "capacity", "unavailable", "failed_precondition")):
+                    print(f"[gpu] {gpu} unavailable; trying next option", flush=True)
+                    calib.setdefault("gpu_unavailable", []).append(gpu)
+                    continue
+                raise
+            created = True
+            calib["gpu"] = gpu
+            if gpu in ("T4", "L4") and not a.load_in_4bit:
+                a.load_in_4bit = True
+                a.max_seq_length = min(a.max_seq_length, 4096)
+                print(f"[gpu] {gpu}: switching to QLoRA 4-bit, context {a.max_seq_length}", flush=True)
+            break
+        if not created:
+            raise RuntimeError(f"No GPU available from {gpus}: {last_err}")
 
         if not a.dry_run:
             from huggingface_hub import get_token  # type: ignore

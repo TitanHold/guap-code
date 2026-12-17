@@ -28,7 +28,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from guap_code.policy import Policy, iter_jsonl, sha256_lf, validate_jsonl  # noqa: E402
 
 DEFAULT_REPO = "adpaolucci/guap-code-data"
-TOOLING = ["guap_code", "config", "licenses", "requirements-colab.txt", "LICENSE"]
+TOOLING = ["guap_code", "config", "licenses", "requirements-colab.txt", "LICENSE", "AGENTS.md", "README.md", ".agents"]
 
 
 def load_secret_detector(guap_ai: Path) -> Callable[[str], list[str]]:
