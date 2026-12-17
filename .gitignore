@@ -1,0 +1,16 @@
+.env
+.env.*
+.secrets/
+*.key
+*.pem
+.venv/
+__pycache__/
+*.pyc
+data/
+outputs/
+*.gguf
+*.safetensors
+*.bin
+*.pt
+unsloth_compiled_cache/
+.ipynb_checkpoints/

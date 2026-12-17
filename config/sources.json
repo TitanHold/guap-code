@@ -1,0 +1,38 @@
+{
+  "$comment": "Data-source registry for guap-code. 'license_verified' must be true (LICENSE file / dataset card checked and recorded in 'license_evidence') before any collector may ingest a source. 'streams' lists which training streams may use it. Priority 1 = highest. Selected from the prior-art survey: only the best sources; everything marked 'avoid' is recorded so it is never ingested by mistake.",
+  "version": 1,
+  "sources": [
+    {"id": "rust-lang/rust:tests/ui", "url": "https://github.com/rust-lang/rust", "license": "MIT-OR-Apache-2.0", "license_verified": true, "license_evidence": "Verified 2026-12-17 via GitHub API: COPYRIGHT + LICENSE-APACHE + LICENSE-MIT at rust-lang/rust@09a4ad6b65feb4e363c5625faf96a1e53db026b5 ('Apache 2.0 or MIT, at your option').", "streams": ["A", "B"], "tasks": ["diagnostics"], "languages": ["rust"], "priority": 1, "notes": ".rs + .stderr pairs, joined with rustc error index (E-codes)."},
+    {"id": "rust-lang/rust-clippy:tests/ui", "url": "https://github.com/rust-lang/rust-clippy", "license": "MIT-OR-Apache-2.0", "license_verified": true, "license_evidence": "Verified 2026-12-17 via GitHub API: COPYRIGHT + LICENSE-APACHE + LICENSE-MIT + README License section at rust-lang/rust-clippy@56931712712139c28551fa8737ee38ffc35f4557.", "streams": ["A", "B"], "tasks": ["diagnostics", "refactoring"], "languages": ["rust"], "priority": 1, "notes": ".rs/.stderr/.fixed gold fixes + lint docs."},
+    {"id": "rustsec/advisory-db", "url": "https://github.com/rustsec/advisory-db", "license": "CC0-1.0", "license_verified": true, "license_evidence": "Verified 2026-12-17: LICENSE.txt at rustsec/advisory-db@34c4348eb368207fb6b5322181ae126a39881ce6 = CC0-1.0, EXCEPT GHSA-imported advisories which are CC-BY-4.0 and carry 'license'/'url' fields; the collector must use each advisory's own license field.", "streams": ["A", "B"], "tasks": ["security"], "languages": ["rust"], "priority": 1, "notes": "Join to fix commits in MIT/Apache crates; RUSTSEC id as sub-source id. Fix-commit code carries the crate's own license."},
+    {"id": "llvm/clang-tidy:test", "url": "https://github.com/llvm/llvm-project", "license": "Apache-2.0-WITH-LLVM-exception", "license_verified": false, "license_evidence": "", "streams": ["A", "B"], "tasks": ["diagnostics", "refactoring"], "languages": ["c", "cpp"], "priority": 2, "notes": "clang-tidy check tests with CHECK-FIXES."},
+    {"id": "astral-sh/ruff:fixtures", "url": "https://github.com/astral-sh/ruff", "license": "MIT", "license_verified": false, "license_evidence": "", "streams": ["A", "B"], "tasks": ["diagnostics", "refactoring"], "languages": ["python"], "priority": 2, "notes": "Rule fixtures + snapshot diagnostics/fixes."},
+    {"id": "eslint/eslint:tests/lib/rules", "url": "https://github.com/eslint/eslint", "license": "MIT", "license_verified": false, "license_evidence": "", "streams": ["A", "B"], "tasks": ["diagnostics", "refactoring"], "languages": ["javascript", "typescript"], "priority": 2, "notes": "RuleTester valid/invalid cases with output fixes."},
+    {"id": "golang/tools:go/analysis/passes/testdata", "url": "https://github.com/golang/tools", "license": "BSD-3-Clause", "license_verified": false, "license_evidence": "", "streams": ["A", "B"], "tasks": ["diagnostics"], "languages": ["go"], "priority": 3, "notes": "go vet analyzer testdata with // want annotations."},
+    {"id": "github/codeql:qhelp", "url": "https://github.com/github/codeql", "license": "MIT", "license_verified": false, "license_evidence": "", "streams": ["A", "B"], "tasks": ["security"], "languages": ["c", "cpp", "java", "python", "javascript", "typescript", "go", "rust"], "priority": 2, "notes": "Per-CWE good/bad examples from .qhelp + example files."},
+    {"id": "secureIT-project/CVEfixes", "url": "https://github.com/secureIT-project/CVEfixes", "license": "CC-BY-4.0", "license_verified": false, "license_evidence": "", "streams": ["A", "B"], "tasks": ["security"], "languages": ["c", "cpp", "java", "python", "javascript", "go", "rust"], "priority": 2, "notes": "Data license per Zenodo record; per-record code keeps the upstream repo license (filter to allowlist)."},
+    {"id": "nist/sard-juliet", "url": "https://samate.nist.gov/SARD", "license": "NIST-PD", "license_verified": false, "license_evidence": "", "streams": ["A", "B"], "tasks": ["security"], "languages": ["c", "cpp", "java"], "priority": 3, "notes": "Synthetic per-CWE good/bad cases; cap share to avoid style overfit."},
+    {"id": "bigcode/commitpackft", "url": "https://huggingface.co/datasets/bigcode/commitpackft", "license": "MIT", "license_verified": false, "license_evidence": "", "streams": ["A", "B"], "tasks": ["review", "refactoring"], "languages": ["rust", "c", "cpp", "python", "javascript", "typescript", "java", "go"], "priority": 2, "notes": "Per-record repo license must be in allowlist."},
+    {"id": "microsoft/CodeReviewer", "url": "https://github.com/microsoft/CodeBERT", "license": "MIT", "license_verified": false, "license_evidence": "", "streams": ["A", "B"], "tasks": ["review"], "languages": ["c", "cpp", "java", "python", "javascript", "go"], "priority": 3, "notes": "Human review comments on diffs; filter by repo license."},
+    {"id": "self:selfcodealign-gemma4", "url": "local", "license": "Apache-2.0", "license_verified": true, "license_evidence": "Generated by the Gemma 4 student (Apache-2.0) from allowlisted seeds; kept only on verifier pass.", "streams": ["A", "B"], "tasks": ["diagnostics", "security", "review", "refactoring"], "languages": ["rust", "c", "cpp", "python", "javascript", "typescript", "java", "go"], "priority": 1, "notes": "record_class=self_generated_verified; seeds must themselves carry an allowlisted source_id/license."},
+    {"id": "distill:deepseek-r1", "url": "https://huggingface.co/deepseek-ai/DeepSeek-R1", "license": "MIT", "license_verified": false, "license_evidence": "", "streams": ["B"], "tasks": ["diagnostics", "security", "review", "refactoring"], "languages": ["rust", "c", "cpp", "python", "javascript", "typescript", "java", "go"], "priority": 2, "notes": "record_class=open_weight_distill; Stream B only; teacher outputs still verifier-filtered."}
+  ],
+  "eval_only": [
+    {"id": "PrimeVul", "url": "https://github.com/DLVulDet/PrimeVul", "notes": "Paired vuln/fixed; dedup all training data against it."},
+    {"id": "Multi-SWE-bench", "url": "https://github.com/multi-swe-bench/multi-swe-bench", "notes": "Rust/C++/Go/Java/TS subsets."},
+    {"id": "CWEval", "url": "https://github.com/Co1lin/CWEval", "notes": "Functional + security outcomes."},
+    {"id": "CyberSecEval", "url": "https://github.com/meta-llama/PurpleLlama", "notes": "Insecure-code rate."},
+    {"id": "RustAssistant", "url": "https://github.com/akashlal/rust-build-fix", "notes": "Errors only; its GPT-4 fixes are never trained on."},
+    {"id": "guap-code:clippy-timesplit", "url": "local", "notes": "Own held-out set: clippy/rustc tests added after the training cutoff commit."}
+  ],
+  "avoid": [
+    {"id": "SWE-smith/SWE-Gym/R2E-Gym trajectories", "reason": "Claude/GPT generated (environments are fine)."},
+    {"id": "Magicoder OSS-Instruct, Evol-Instruct/WizardCoder, Code-Feedback", "reason": "GPT-3.5/4 generated."},
+    {"id": "RustAssistant fixes", "reason": "GPT-4 generated."},
+    {"id": "Strandset-Rust-v1", "reason": "Unverified multi-LLM generator."},
+    {"id": "OpenCoder realuser subset", "reason": "Likely WildChat/ShareGPT GPT outputs."},
+    {"id": "Semgrep Registry rules", "reason": "Not OSI-licensed."},
+    {"id": "Vulnhuntr, PR-Agent code", "reason": "AGPL-3.0: ideas only."},
+    {"id": "BigVul/Devign", "reason": "Leakage; only after dedup against PrimeVul."}
+  ]
+}

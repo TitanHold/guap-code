@@ -1,0 +1,20 @@
+# Colab training stack for guap-code (installed on top of Colab's preinstalled CUDA torch; do NOT reinstall torch).
+#
+# Pins mirror guap-ai llama/requirements-train.txt (advisory review 2026-12-05) minus Windows-only and
+# torch-coupled wheels (torch, xformers, triton-windows), so the pilot starts from a known-good Unsloth combo.
+#
+# Advisory hold: transformers 5.5.4 / accelerate 1.14.0 are held back in guap-ai only because the patched
+# releases fail to load Gemma 4 E4B on an 8 GB RTX 4060. On A100/H100/G4 that constraint may not apply:
+# the Colab pilot notebook has an optional cell that re-tests transformers>=5.10.0 + accelerate>=1.15.0
+# with a real 2-step train. Bump here only after that passes AND `gh api advisories` is re-checked.
+unsloth==2026.12.3
+unsloth_zoo==2026.12.2
+transformers==5.5.4
+trl==0.23.1
+peft==0.18.1
+datasets==5.0.1
+accelerate==1.14.0
+bitsandbytes==0.50.2
+sentencepiece==0.2.2
+protobuf==7.36.2
+huggingface_hub==1.33.0
