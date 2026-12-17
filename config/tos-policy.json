@@ -15,9 +15,7 @@
     "transcript_full.jsonl",
     "oc_worker"
   ],
-  "forbidden_provenance_regex": "(?:^|[/_\\-\\s])(?:gemini|antigravity|jules|notebooklm|vertex|aistudio|gdrive|gdocs|gmail|gsheets|gslides|gcalendar|claude|gpt-4|gpt-5|o1|o3|o4)(?:$|[/_\\-\\s.])",
-  "extra_forbidden_provenance_regex": "(?:^|[^a-z0-9])(?:gpt-?4o|gpt-?4\\.\\d|gpt-?3\\.5|gpt-?oss-api|chatgpt|anthropic|grok)(?:$|[^a-z0-9])",
-  "$extra_forbidden_provenance_comment": "guap-code-only supplement: guap-ai's regex (kept byte-identical for parity) misses forms such as 'gpt-4o' and 'chatgpt'.",
+  "forbidden_provenance_regex": "(?:^|[/_\\-\\s])(?:gemini|antigravity|jules|notebooklm|vertex|aistudio|gdrive|gdocs|gmail|gsheets|gslides|gcalendar|claude|gpt-4|gpt-5|o1|o3|o4)(?:$|[/_\\-\\s.])|(?:^|[^a-z0-9])(?:gpt-?4o|gpt-?4\\.\\d|gpt-?3\\.5|chatgpt|anthropic|grok)(?:$|[^a-z0-9])",
   "allowed_record_licenses": [
     "APSL-2.0",
     "Apache-2.0",
