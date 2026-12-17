@@ -26,6 +26,7 @@ guap_code/train_sft.py     Colab Unsloth LoRA SFT trainer (HF checkpoint streami
 guap_code/chat_template.py Assistant-only loss delimiter detection (ported from guap-ai)
 guap_code/notice.py        NOTICE.txt + Apache-2.0 LICENSE for model artifacts
 scripts/hf_stage.py        Validate + secret-scan + upload data/tooling to a private HF dataset repo
+scripts/colab_launch.py    Headless Colab CLI run: provision GPU, train, poll, calibrate compute units, always stop
 scripts/check_policy_parity.py  Check that the policy is still a superset of guap-ai's
 scripts/build_notebooks.py Generates notebooks/*.ipynb from source
 notebooks/colab_sft.ipynb  Colab SFT run + compute-unit calibration
@@ -43,8 +44,21 @@ $py = "$env:USERPROFILE\.unsloth\studio\unsloth_studio\Scripts\python.exe"   # h
 & $py scripts/hf_stage.py --stream A --inputs <file.jsonl> --dry-run
 & $py scripts/hf_stage.py --stream A --inputs <file.jsonl>
 
-# 3. Open notebooks/colab_sft.ipynb in Colab, add the HF_TOKEN Colab Secret, pick an A100/H100/G4 runtime, run all.
+# 3. Train headlessly with the Colab CLI (preferred), or open notebooks/colab_sft.ipynb in Colab as a fallback.
 ```
+
+## Headless Colab runs (Colab CLI)
+
+`scripts/colab_launch.py` drives the official [Colab CLI](https://github.com/googlecolab/google-colab-cli) (`google-colab-cli==0.8.1`). Upstream lists only Linux and macOS, but the non-interactive commands used here (`new`, `exec`, `upload`, `download`, `usage`, `stop`) run on the Windows host.
+
+```powershell
+uv tool install google-colab-cli==0.8.1          # installs ~/.local/bin/colab.exe
+& "$env:USERPROFILE\.local\bin\colab.exe" sessions   # one-time browser sign-in (oauth2, token cached in OS keyring)
+$py = "$env:USERPROFILE\.unsloth\studio\unsloth_studio\Scripts\python.exe"   # needs huggingface_hub
+& $py scripts/colab_launch.py --stream A --gpu A100 --run-name pilot-e4b --max-steps 200 --max-hours 2
+```
+
+Each run records `colab usage` before, during and after into `outputs/colab/<run>/calibration.json` (compute units used per hour), enforces `--max-hours` (a `timeout` on the VM plus a local deadline) and an optional `--max-cu` cap, downloads metrics, provenance and the training log, and **always runs `colab stop`** unless `--keep` is passed. The HF token reaches the VM as a file upload, never as executed code, so it stays out of `colab log` history. `colab drivemount` is refused.
 
 ## Roadmap
 

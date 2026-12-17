@@ -14,6 +14,7 @@ Sibling of `guap-ai` (Plane 1). Trains open-weight code-analysis models on Colab
 - Edit notebooks through `scripts/build_notebooks.py`, never by hand; CI checks `--check`.
 - Keep Colab's CUDA torch. Pins in `requirements-colab.txt` mirror guap-ai's reviewed stack. Before bumping them, re-check `gh api advisories` and run the notebook's real 2-step upgrade cell.
 - Budget compute units from the measured `calibration.json`, not guesses. Units expire after 90 days, so prefer steady weekly runs.
+- Prefer headless runs via `scripts/colab_launch.py` (Colab CLI pinned to `google-colab-cli==0.8.1`). Never call `colab drivemount`. Always pass `--max-hours` (and `--max-cu` for long runs), and launch it as a background command with a bounded notification timeout. If a launcher dies, check `colab sessions` and `colab stop` any orphaned session so idle GPUs don't burn compute units. Never re-mint ADC for Colab (it would replace the Data Agent Kit credentials); use the CLI's own oauth2 login.
 
 ## 3. Streams & evaluation
 - Stream A and Stream B models are trained, versioned and published separately, then scored on the same eval suite. Deduplicate all training data against eval sets (PrimeVul, Multi-SWE-bench, CWEval, time-split clippy).
