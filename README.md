@@ -1,19 +1,22 @@
 # guap-code
 
+> [!WARNING]
+> **Status: Alpha — Active Development, Not Ready for Public Use.** `guap-code` is in an early Alpha stage and under active development; APIs, interfaces, and formats may change without notice and it is not yet ready for production or public use. Beta builds are planned for Q1 2027.
+
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/TitanHold/guap-code/blob/main/notebooks/colab_sft.ipynb)
 [![CI](https://github.com/TitanHold/guap-code/actions/workflows/ci.yml/badge.svg)](https://github.com/TitanHold/guap-code/actions/workflows/ci.yml)
 
 Open-weight **code-analysis** models for GUAP, starting with Rust and covering C/C++, Python, TS/JS, Java and Go.
 Tasks: explaining compiler/clippy diagnostics and proposing fixes, security review (CWE / RustSec), diff and PR review, and refactoring.
 
-Models are trained on **Google Colab** GPUs (Google AI Ultra plan), with data moved through **private Hugging Face repos** (never Google Drive). They ship as **GGUF** files for the containable local `llama.cpp` stack used by [guap-ai](../guap-ai).
+Models are trained on **Google Colab** GPUs (Google AI Ultra plan), with data moved through **private Hugging Face repos** (never Google Drive). They ship as **GGUF** files for the containable local `llama.cpp` stack used by the private companion repository `guap-ai`.
 
 ## Two training streams (cross-verification)
 
-| Stream | Data allowed | Model repos |
+| Stream | Data allowed | Model repos (user-configured private HF repos) |
 |---|---|---|
-| **A: verified** | Human open-source data (allowlisted licenses), GUAP deterministic synthesis, and **self-generated** data (Gemma 4 student) kept only when a tool verifier passes | `adpaolucci/guap-code-A-<size>` |
-| **B: distill** | Everything in A **plus** allowlisted **open-weight teacher** outputs (e.g. DeepSeek-R1, MIT) | `adpaolucci/guap-code-B-<size>` |
+| **A: verified** | Human open-source data (allowlisted licenses), GUAP deterministic synthesis, and **self-generated** data (Gemma 4 student) kept only when a tool verifier passes | `<HF_USER>/guap-code-A-<size>` |
+| **B: distill** | Everything in A **plus** allowlisted **open-weight teacher** outputs (e.g. DeepSeek-R1, MIT) | `<HF_USER>/guap-code-B-<size>` |
 
 Both streams use the same evals, so we can measure whether open-weight distillation actually helps. A model may never train on another stream's data; `guap_code/policy.py` enforces this for every record, both at staging time and again on Colab.
 
@@ -21,10 +24,10 @@ Proprietary-model outputs (Gemini, Claude, GPT, Grok, …) and Google Workspace 
 
 ## Train in Colab (recommended)
 
-1. Click **Open In Colab** above. The repo is private, so in Colab's GitHub dialog tick **Include private repos** and authorize once.
+1. Click **Open In Colab** above (authorize GitHub access in Colab if prompted).
 2. **Runtime > Change runtime type**: choose **H100**, **A100** or **G4**. L4 and T4 also work and switch automatically to 4-bit at 4K context.
-3. Add the Colab Secret **`HF_TOKEN`** (key icon): a fine-grained token with read on `adpaolucci/guap-code-data` and write on `adpaolucci/guap-code-*`. Turn **Notebook access** on.
-4. Fill in the form (stream, `pilot`/`full`, model size, starting compute-unit balance), then **Runtime > Run all**.
+3. Add the Colab Secret **`HF_TOKEN`** (key icon): a fine-grained token with read on your private dataset repo (`<HF_USER>/guap-code-data`) and write on your private model repos (`<HF_USER>/guap-code-*`). Turn **Notebook access** on.
+4. Fill in the form (stream, `pilot`/`full`, model size, your `DATA_REPO` / `HF_OWNER` private Hugging Face repos, and starting compute-unit balance), then **Runtime > Run all**.
 
 The notebook detects the GPU and picks a preset, verifies the data manifest, installs the pinned stack, validates every record against the stream policy, trains with checkpoints streamed to the private model repo (resume with `RESUME`), uploads `calibration.json`, and can release the runtime when it finishes (`AUTO_DISCONNECT`).
 
@@ -61,10 +64,10 @@ notebooks/colab_sft.ipynb  Colab training notebook: GPU presets, policy checks, 
 python -m unittest discover -s tests -v
 python scripts/check_policy_parity.py
 
-# 2. Stage data (dry run first). Uses guap-ai's secret scanner from the sibling repo.
+# 2. Stage data (dry run first) into your private HF dataset repo (`--repo <HF_USER>/guap-code-data`). Uses guap-ai's secret scanner from the sibling repo when present.
 $py = "$env:USERPROFILE\.unsloth\studio\unsloth_studio\Scripts\python.exe"   # has huggingface_hub
-& $py scripts/hf_stage.py --stream A --inputs <file.jsonl> --dry-run
-& $py scripts/hf_stage.py --stream A --inputs <file.jsonl>
+& $py scripts/hf_stage.py --stream A --repo <HF_USER>/guap-code-data --inputs <file.jsonl> --dry-run
+& $py scripts/hf_stage.py --stream A --repo <HF_USER>/guap-code-data --inputs <file.jsonl>
 
 # 3. Train in Colab (notebook above), or headlessly with the Colab CLI (below).
 ```
