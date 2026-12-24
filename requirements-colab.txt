@@ -9,12 +9,12 @@
 # with a real 2-step train. Bump here only after that passes AND `gh api advisories` is re-checked.
 unsloth==2026.12.3
 unsloth_zoo==2026.12.2
-transformers==5.25.0
+transformers==5.27.1
 trl==0.23.1
-peft==0.18.1
-datasets==5.0.1
-accelerate==1.14.0
-bitsandbytes==0.50.2
-sentencepiece==0.2.2
-protobuf==7.36.2
+peft==0.22.0
+datasets==5.2.0
+accelerate==1.16.0
+bitsandbytes==0.51.0
+sentencepiece==0.2.3
+protobuf==7.37.1
 huggingface_hub==1.33.0
