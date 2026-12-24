@@ -1,16 +1,7 @@
 version: 2
+# NOTE: requirements-colab.txt is intentionally excluded from Dependabot;
+# bumps require a real GPU 2-step Colab training verification per file policy.
 updates:
-  - package-ecosystem: "pip"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-    groups:
-      pip-minor-and-patch:
-        update-types:
-          - "minor"
-          - "patch"
-
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
