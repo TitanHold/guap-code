@@ -86,9 +86,14 @@ EXPORT_GGUF = False  #@param {type:"boolean"}
 CU_BALANCE_BEFORE = 0.0  #@param {type:"number"}
 AUTO_DISCONNECT = False  #@param {type:"boolean"}
 
-import datetime
+import datetime, re
 MODEL = {"e4b": "unsloth/gemma-4-E4B-it", "12b": "unsloth/gemma-4-12b-it"}[SIZE_TAG]
 RUN_NAME = RUN_NAME.strip() or f"{RUN_MODE}-{SIZE_TAG}-{datetime.datetime.now(datetime.timezone.utc):%Y%m%d-%H%M}"
+DATA_REPO = DATA_REPO.strip()
+HF_OWNER = HF_OWNER.strip()
+assert re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\\Z", RUN_NAME) and ".." not in RUN_NAME, f"Invalid RUN_NAME: {RUN_NAME!r}"
+assert re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}\\Z", DATA_REPO) and ".." not in DATA_REPO, f"Invalid DATA_REPO: {DATA_REPO!r}"
+assert re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\\Z", HF_OWNER) and ".." not in HF_OWNER, f"Invalid HF_OWNER: {HF_OWNER!r}"
 MODEL_REPO = f"{HF_OWNER}/guap-code-{STREAM}-{SIZE_TAG}"
 print(f"stream={STREAM} mode={RUN_MODE} model={MODEL}\\nrun={RUN_NAME} -> {MODEL_REPO}")
 """,
@@ -97,14 +102,18 @@ print(f"stream={STREAM} mode={RUN_MODE} model={MODEL}\\nrun={RUN_NAME} -> {MODEL
     code(
         """
 #@title Guards and GPU preset { display-mode: "form" }
-import json, os, subprocess, time
+import json, os, subprocess, sys, time
 assert not os.path.ismount("/content/drive"), (
     "Google Drive is mounted. guap-code forbids Drive as a training-data path: "
     "Runtime > Disconnect and delete runtime, then re-run without mounting Drive.")
-gpu = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-                     capture_output=True, text=True).stdout.strip()
-assert gpu, "No GPU attached: Runtime > Change runtime type."
-GPU_NAME, GPU_MEM_MB = gpu.split(",")[0].strip(), int(gpu.split(",")[1])
+proc = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                      capture_output=True, text=True)
+assert proc.returncode == 0, f"nvidia-smi failed (rc={proc.returncode}): {proc.stderr.strip()}"
+lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+assert lines, "No GPU attached: Runtime > Change runtime type."
+parts = [p.strip() for p in lines[0].split(",")]
+assert len(parts) >= 2, f"Unexpected nvidia-smi output: {lines[0]!r}"
+GPU_NAME, GPU_MEM_MB = parts[0], int(parts[1])
 LOAD_IN_4BIT, BATCH, GRAD_ACCUM = False, 2, 8
 if GPU_MEM_MB >= 70000:          # H100 80 GB, A100 80 GB, G4 96 GB
     MAX_SEQ_LENGTH = 16384
@@ -133,10 +142,7 @@ try:
     os.environ["HF_TOKEN"] = userdata.get("HF_TOKEN")
 except Exception as exc:
     raise SystemExit("Add a Colab Secret named HF_TOKEN and enable Notebook access (key icon, left sidebar).") from exc
-TOKEN_FILE = "/content/.hf_token"
-with open(TOKEN_FILE, "w") as fh:
-    fh.write(os.environ["HF_TOKEN"])
-os.chmod(TOKEN_FILE, 0o600)
+# Keep HF_TOKEN in process environment only (inherited by subprocesses); do not write plaintext to /content/.hf_token.
 from huggingface_hub import snapshot_download
 DATA_DIR = snapshot_download(
     DATA_REPO, repo_type="dataset", local_dir="/content/data",
@@ -155,13 +161,35 @@ print("streams:", streams, "| tooling:", sorted(os.listdir(TOOLING)))
 #@title Verify manifest SHA-256 { display-mode: "form" }
 import hashlib, pathlib
 manifest = json.loads(pathlib.Path(DATA_DIR, f"manifest-{STREAM}.json").read_text())
+root = pathlib.Path(DATA_DIR).resolve()
 bad = []
 for rel, digest in manifest["files"].items():
-    p = pathlib.Path(DATA_DIR, rel)
-    got = hashlib.sha256(p.read_bytes().replace(b"\\r\\n", b"\\n")).hexdigest() if p.exists() else "missing"
+    if not isinstance(rel, str) or "\\\\" in rel or pathlib.PurePosixPath(rel).is_absolute() or ".." in pathlib.PurePosixPath(rel).parts:
+        bad.append((rel, "unsafe-path"))
+        continue
+    p = (root / rel).resolve()
+    if not p.is_relative_to(root):
+        bad.append((rel, "escapes-root"))
+        continue
+    got = hashlib.sha256(p.read_bytes().replace(b"\\r\\n", b"\\n")).hexdigest() if p.is_file() else "missing"
     if got != digest:
         bad.append((rel, got))
+extra = []
+for sub, pat in ((root / "streams" / STREAM, "*.jsonl"), (root / "val", "*.jsonl")):
+    if sub.is_dir():
+        for p in sub.rglob(pat):
+            rel = p.relative_to(root).as_posix()
+            if rel not in manifest["files"]:
+                extra.append(rel)
+tooling_dir = root / "tooling"
+if tooling_dir.is_dir() and any(k.startswith("tooling/") for k in manifest["files"]):
+    for p in tooling_dir.rglob("*"):
+        if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc":
+            rel = p.relative_to(root).as_posix()
+            if rel not in manifest["files"]:
+                extra.append(rel)
 assert not bad, f"Manifest mismatch: {bad}"
+assert not extra, f"Unlisted files in dataset snapshot: {extra}"
 print(f"Manifest OK: {len(manifest['files'])} file(s), policy {manifest['policy_sha256'][:12]}")
 """,
         title="Verify manifest",
@@ -169,14 +197,17 @@ print(f"Manifest OK: {len(manifest['files'])} file(s), policy {manifest['policy_
     code(
         """
 #@title Install the pinned training stack (keeps Colab's CUDA torch) { display-mode: "form" }
-!pip install -q -r {TOOLING}/requirements-colab.txt
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", f"{TOOLING}/requirements-colab.txt"], check=True)
 """,
         title="Install",
     ),
     code(
         """
 #@title Policy validation (no GPU) { display-mode: "form" }
-!cd {TOOLING} && python -m guap_code.train_sft --stream {STREAM} --data-dir {DATA_DIR} --validate-only
+subprocess.run(
+    [sys.executable, "-m", "guap_code.train_sft", "--stream", STREAM, "--data-dir", DATA_DIR, "--validate-only"],
+    cwd=TOOLING, check=True,
+)
 """,
         title="Validate",
     ),
@@ -214,12 +245,34 @@ print("Open: Ctrl/Cmd+Shift+P -> Antigravity CLI, or Terminal -> cd /content/dat
     code(
         """
 #@title Train (checkpoints stream to the private HF model repo) { display-mode: "form" }
-flags = (f"--stream {STREAM} --data-dir {DATA_DIR} --model {MODEL} --max-seq-length {MAX_SEQ_LENGTH} "
-         f"--max-steps {MAX_STEPS} --batch-size {BATCH} --grad-accum {GRAD_ACCUM} --run-name {RUN_NAME} "
-         f"--hub-model-repo {MODEL_REPO} --output-dir /content/outputs")
-flags += (" --load-in-4bit" if LOAD_IN_4BIT else "") + (" --resume" if RESUME else "") + (" --export-gguf" if EXPORT_GGUF else "")
-print("python -m guap_code.train_sft", flags)
-!cd {TOOLING} && python -m guap_code.train_sft {flags} 2>&1 | tee /content/train.log
+import pathlib, shlex
+metrics_path = pathlib.Path(f"/content/outputs/{RUN_NAME}/final/run_metrics.json")
+if metrics_path.exists():
+    metrics_path.unlink()
+cmd = [
+    sys.executable, "-m", "guap_code.train_sft",
+    "--stream", STREAM, "--data-dir", DATA_DIR, "--model", MODEL,
+    "--max-seq-length", str(MAX_SEQ_LENGTH), "--max-steps", str(MAX_STEPS),
+    "--batch-size", str(BATCH), "--grad-accum", str(GRAD_ACCUM),
+    "--run-name", RUN_NAME, "--hub-model-repo", MODEL_REPO,
+    "--output-dir", "/content/outputs",
+]
+if LOAD_IN_4BIT:
+    cmd.append("--load-in-4bit")
+if RESUME:
+    cmd.append("--resume")
+if EXPORT_GGUF:
+    cmd.append("--export-gguf")
+print(" ".join(shlex.quote(c) for c in cmd))
+with open("/content/train.log", "w", encoding="utf-8") as log_fh:
+    proc = subprocess.Popen(cmd, cwd=TOOLING, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        print(line, end="")
+        log_fh.write(line)
+    rc = proc.wait()
+if rc != 0:
+    raise RuntimeError(f"train_sft failed with exit code {rc}; see /content/train.log")
 """,
         title="Train",
     ),
@@ -248,9 +301,10 @@ print(f"Uploaded: https://huggingface.co/{MODEL_REPO}/tree/main/runs/{RUN_NAME}"
         """
 ## 5. Optional: advisory-upgrade check (A100 / H100 / G4 only)
 
-guap-ai holds `transformers==5.5.4` / `accelerate==1.14.0` back from the patched releases only because those don't
-fit Gemma 4 E4B on an 8 GB laptop GPU. This cell re-tests the patched releases in an isolated venv with a real
-2-step train (no hub push). Report the result before bumping `requirements-colab.txt`.
+`transformers` is already bumped to `5.25.0` and `accelerate` to `1.15.0` (clearing Dependabot alert `GHSA-4j2p-28q2-5m79`
+range `<= 1.14.0`; `train_sft.py` also enforces `*.index.json` `weight_map` path-traversal checks because upstream
+closed `huggingface/accelerate#4067` as won't-fix). Use this cell to verify newer releases in an isolated venv with a
+real 2-step train (no hub push) before bumping `requirements-colab.txt`.
 """
     ),
     code(
@@ -258,9 +312,19 @@ fit Gemma 4 E4B on an 8 GB laptop GPU. This cell re-tests the patched releases i
 #@title Advisory-upgrade 2-step train (isolated venv) { display-mode: "form" }
 RUN_UPGRADE_CHECK = False  #@param {type:"boolean"}
 if RUN_UPGRADE_CHECK:
-    !python -m venv --system-site-packages /content/venv-up
-    !/content/venv-up/bin/pip install -q -r {TOOLING}/requirements-colab.txt "transformers>=5.10.0" "accelerate>=1.15.0"
-    !cd {TOOLING} && /content/venv-up/bin/python -m guap_code.train_sft --stream {STREAM} --data-dir {DATA_DIR} --model {MODEL} --max-steps 2 --train-limit 20 --max-seq-length 2048 --run-name upgrade-check --output-dir /content/outputs-up
+    subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", "/content/venv-up"], check=True)
+    subprocess.run(
+        ["/content/venv-up/bin/pip", "install", "-q", "-r", f"{TOOLING}/requirements-colab.txt",
+         "transformers>=5.25.0", "accelerate>=1.15.0"],
+        check=True,
+    )
+    subprocess.run(
+        ["/content/venv-up/bin/python", "-m", "guap_code.train_sft",
+         "--stream", STREAM, "--data-dir", DATA_DIR, "--model", MODEL,
+         "--max-steps", "2", "--train-limit", "20", "--max-seq-length", "2048",
+         "--run-name", "upgrade-check", "--output-dir", "/content/outputs-up"],
+        cwd=TOOLING, check=True,
+    )
 else:
     print("Skipped (set RUN_UPGRADE_CHECK to run).")
 """,

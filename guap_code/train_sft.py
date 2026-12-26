@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 import random
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,75 @@ from .notice import write_model_notice
 from .policy import Policy, collect_attributions, iter_jsonl, record_class, sha256_lf, validate_jsonl
 
 DEFAULT_MODEL = "unsloth/gemma-4-E4B-it"
+TRUSTED_MODEL_PREFIXES = ("unsloth/", "google/")
+# Verified commit SHAs from Hugging Face Hub API (override via --model-revision).
+PINNED_MODEL_REVISIONS: dict[str, str] = {
+    "unsloth/gemma-4-E4B-it": "4e22d7e59e078e63a14f351efdc5232ed366b621",
+    "unsloth/gemma-4-12b-it": "55cdba0740a9765956f49501f689a66b098feda3",
+}
+_RUN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+_HF_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}\Z")
+_HF_REV_RE = re.compile(r"^[0-9a-f]{40}\Z")
 LORA_TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+
+
+def validate_run_name(name: str) -> str:
+    if not _RUN_NAME_RE.match(name) or ".." in name:
+        raise SystemExit(f"Invalid --run-name {name!r}: must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}$ without '..'")
+    return name
+
+
+def validate_hf_repo(repo: str, label: str = "--hub-model-repo") -> str:
+    if not _HF_REPO_RE.match(repo) or ".." in repo:
+        raise SystemExit(f"Invalid {label} {repo!r}: expected 'owner/name' without '..'")
+    return repo
+
+
+def validate_model_id(model: str, allow_untrusted: bool = False) -> str:
+    if allow_untrusted:
+        return model
+    if Path(model).is_dir():
+        return model
+    if any(model.startswith(prefix) for prefix in TRUSTED_MODEL_PREFIXES) and _HF_REPO_RE.match(model) and ".." not in model:
+        return model
+    raise SystemExit(
+        f"Refusing untrusted --model {model!r}; expected prefix in {TRUSTED_MODEL_PREFIXES} "
+        "or an existing local directory (pass --allow-untrusted-model to override)."
+    )
+
+
+def validate_checkpoint_index_files(directory: Path) -> None:
+    """Guard against CVE-2026-69112 (weight_map path traversal in sharded checkpoint *.index.json)."""
+    if not directory.is_dir():
+        return
+    root = directory.resolve()
+    for idx_path in directory.rglob("*.index.json"):
+        data = json.loads(idx_path.read_text(encoding="utf-8"))
+        wmap = data.get("weight_map")
+        if not isinstance(wmap, dict):
+            raise RuntimeError(f"Invalid weight_map in {idx_path}: expected JSON object")
+        for tensor, shard in wmap.items():
+            if (
+                not isinstance(shard, str)
+                or not shard
+                or "\x00" in shard
+                or "/" in shard
+                or "\\" in shard
+                or ".." in shard
+                or Path(shard).is_absolute()
+            ):
+                raise RuntimeError(f"Unsafe shard path {shard!r} for tensor {tensor!r} in {idx_path}")
+            resolved = (idx_path.parent / shard).resolve()
+            if not resolved.is_relative_to(root):
+                raise RuntimeError(f"Shard path {shard!r} escapes checkpoint root {root} in {idx_path}")
+
+
+def ensure_private_hf_repo(api: Any, repo_id: str) -> None:
+    """Create the model repo if missing and refuse to continue if an existing repo is public."""
+    api.create_repo(repo_id, repo_type="model", private=True, exist_ok=True)
+    info = api.repo_info(repo_id, repo_type="model")
+    if not getattr(info, "private", False):
+        raise SystemExit(f"Refusing to push checkpoints or artifacts: model repo {repo_id!r} is not private")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -37,6 +106,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--data-dir", required=True, help="Directory containing streams/<A|B>/*.jsonl (and optional val/*.jsonl)")
     p.add_argument("--policy", default=None, help="Override path to tos-policy.json")
     p.add_argument("--model", default=DEFAULT_MODEL)
+    p.add_argument("--model-revision", default=None, help="Immutable HF commit SHA (defaults to pinned SHA for known models)")
+    p.add_argument("--allow-untrusted-model", action="store_true", help="Allow --model outside unsloth/ or google/")
     p.add_argument("--load-in-4bit", action="store_true", help="QLoRA (T4/L4). Default is bf16 LoRA (A100/H100/G4).")
     p.add_argument("--max-seq-length", type=int, default=16384)
     p.add_argument("--lora-r", type=int, default=32)
@@ -99,6 +170,9 @@ def _pull_last_checkpoint(repo: str, out_dir: Path) -> Path | None:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    validate_run_name(args.run_name)
+    if args.hub_model_repo:
+        validate_hf_repo(args.hub_model_repo, "--hub-model-repo")
     policy = Policy.load(args.policy)
     data_dir = Path(args.data_dir)
     train_files, val_files = discover_files(data_dir, args.stream)
@@ -112,6 +186,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.validate_only:
         return 0
 
+    validate_model_id(args.model, args.allow_untrusted_model)
+    model_revision = args.model_revision if args.model_revision is not None else PINNED_MODEL_REVISIONS.get(args.model)
+    if model_revision and not _HF_REV_RE.match(model_revision):
+        raise SystemExit(f"Invalid --model-revision {model_revision!r}: expected 40-char lowercase hex commit SHA")
+    if Path(args.model).is_dir():
+        validate_checkpoint_index_files(Path(args.model))
+
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     # Unsloth must be imported before trl/transformers/peft for kernel patching.
     from unsloth import FastLanguageModel  # type: ignore
@@ -119,6 +200,14 @@ def main(argv: list[str] | None = None) -> int:
     import torch  # type: ignore
     from datasets import Dataset  # type: ignore
     from trl import SFTConfig, SFTTrainer  # type: ignore
+
+    hub = bool(args.hub_model_repo)
+    hf_api: Any = None
+    if hub:
+        from huggingface_hub import HfApi  # type: ignore
+
+        hf_api = HfApi()
+        ensure_private_hf_repo(hf_api, args.hub_model_repo)
 
     train_raw = load_records(train_files, policy, args.stream)
     random.Random(args.seed).shuffle(train_raw)
@@ -132,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     provenance = {
         "stream": args.stream,
         "base_model": args.model,
+        "model_revision": model_revision,
         "policy_sha256": policy.sha256(),
         "files": {str(f.relative_to(data_dir)): sha256_lf(f) for f in train_files + val_files},
         "train_records": len(train_raw),
@@ -142,10 +232,16 @@ def main(argv: list[str] | None = None) -> int:
     (out_dir / "provenance.json").write_text(json.dumps(provenance, indent=2), encoding="utf-8")
 
     gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
-    print(f"[train] GPU={gpu} model={args.model} 4bit={args.load_in_4bit} ctx={args.max_seq_length}", flush=True)
-    model, tokenizer = FastLanguageModel.from_pretrained(
-        model_name=args.model, max_seq_length=args.max_seq_length, dtype=None, load_in_4bit=args.load_in_4bit
-    )
+    print(f"[train] GPU={gpu} model={args.model} rev={model_revision or 'default'} 4bit={args.load_in_4bit} ctx={args.max_seq_length}", flush=True)
+    from_pretrained_kw: dict[str, Any] = {
+        "model_name": args.model,
+        "max_seq_length": args.max_seq_length,
+        "dtype": None,
+        "load_in_4bit": args.load_in_4bit,
+    }
+    if model_revision:
+        from_pretrained_kw["revision"] = model_revision
+    model, tokenizer = FastLanguageModel.from_pretrained(**from_pretrained_kw)
     model = FastLanguageModel.get_peft_model(
         model,
         r=args.lora_r,
@@ -163,7 +259,6 @@ def main(argv: list[str] | None = None) -> int:
     avg_tokens = n_tokens / max(1, min(len(train_ds), 512))
 
     use_bf16 = bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported())
-    hub = bool(args.hub_model_repo)
     cfg = SFTConfig(
         output_dir=str(out_dir),
         per_device_train_batch_size=args.batch_size,
@@ -176,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
         learning_rate=args.lr,
         lr_scheduler_type="cosine",
         bf16=use_bf16,
-        fp16=not use_bf16,
+        fp16=bool(torch.cuda.is_available() and not use_bf16),
         logging_steps=5,
         eval_strategy="steps" if eval_ds is not None else "no",
         eval_steps=args.eval_steps if eval_ds is not None else None,
@@ -200,6 +295,8 @@ def main(argv: list[str] | None = None) -> int:
         trainer = train_on_responses_only(trainer, instruction_part=instr, response_part=resp)
 
     resume_from = _pull_last_checkpoint(args.hub_model_repo, out_dir) if (args.resume and hub) else None
+    if resume_from is not None:
+        validate_checkpoint_index_files(resume_from)
     t0 = time.time()
     result = trainer.train(resume_from_checkpoint=str(resume_from) if resume_from else None)
     wall = time.time() - t0
@@ -238,14 +335,11 @@ def main(argv: list[str] | None = None) -> int:
                 write_model_notice(d, args.model, args.stream, args.run_name, attributions)
 
     if hub:
-        from huggingface_hub import HfApi  # type: ignore
-
-        api = HfApi()
-        api.create_repo(args.hub_model_repo, private=True, exist_ok=True)
-        api.upload_folder(repo_id=args.hub_model_repo, folder_path=str(final_dir), path_in_repo=f"runs/{args.run_name}")
+        ensure_private_hf_repo(hf_api, args.hub_model_repo)
+        hf_api.upload_folder(repo_id=args.hub_model_repo, folder_path=str(final_dir), path_in_repo=f"runs/{args.run_name}")
         for d in (out_dir / "gguf_gguf", out_dir / "gguf"):
             if args.export_gguf and d.exists():
-                api.upload_folder(
+                hf_api.upload_folder(
                     repo_id=args.hub_model_repo,
                     folder_path=str(d),
                     path_in_repo=f"runs/{args.run_name}/gguf",

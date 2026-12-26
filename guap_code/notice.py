@@ -35,7 +35,7 @@ def write_model_notice(out_dir: Path, base_model: str, stream: str, run: str, da
         + "Training Data Attribution (source_id: license):\n"
         + data_lines
     )
-    if "gemma-4" in lower or APACHE_LICENSE_PATH.exists():
+    if "gemma-4" in lower and APACHE_LICENSE_PATH.exists():
         (out_dir / "LICENSE").write_text(APACHE_LICENSE_PATH.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     path = out_dir / "NOTICE.txt"
     path.write_text(body, encoding="utf-8", newline="\n")

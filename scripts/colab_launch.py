@@ -20,7 +20,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,6 +35,20 @@ VM_LOG = "/content/train.log"
 VM_PID = "/content/train.pid"
 VM_RC = "/content/train.rc"
 GPUS = ("T4", "L4", "G4", "A100", "H100")
+_RUN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+_HF_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}\Z")
+
+
+def validate_run_name(name: str) -> str:
+    if not _RUN_NAME_RE.match(name) or ".." in name:
+        raise ValueError(f"Invalid run_name {name!r}: must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}$ without '..'")
+    return name
+
+
+def validate_hf_repo(repo: str, label: str = "repo") -> str:
+    if not _HF_REPO_RE.match(repo) or ".." in repo:
+        raise ValueError(f"Invalid {label} {repo!r}: expected 'owner/name' without '..'")
+    return repo
 
 
 def colab_cmd(colab_bin: str | None) -> list[str]:
@@ -93,25 +106,69 @@ def parse_usage(text: str) -> dict[str, Any]:
     return out
 
 
-def setup_code(stream: str, data_repo: str) -> str:
+def setup_code(stream: str, data_repo: str, expected_policy_sha256: str | None = None) -> str:
+    if stream not in ("A", "B"):
+        raise ValueError(f"Invalid stream {stream!r}; expected 'A' or 'B'")
+    validate_hf_repo(data_repo, "data_repo")
+    data_repo_lit = json.dumps(data_repo)
+    stream_lit = json.dumps(stream)
+    vm_data_lit = json.dumps(VM_DATA)
+    vm_tooling_lit = json.dumps(VM_TOOLING)
+    vm_token_lit = json.dumps(VM_TOKEN)
+    pol_sha_lit = json.dumps(expected_policy_sha256)
     return f'''
-import os, json, subprocess, pathlib
+import os, json, subprocess, pathlib, hashlib
 assert not os.path.ismount("/content/drive"), "Google Drive is mounted; guap-code forbids Drive data paths."
-os.chmod("{VM_TOKEN}", 0o600)
-os.environ["HF_TOKEN"] = pathlib.Path("{VM_TOKEN}").read_text().strip()
+vm_token = {vm_token_lit}
+vm_data = pathlib.Path({vm_data_lit})
+vm_tooling = {vm_tooling_lit}
+stream = {stream_lit}
+expected_policy_sha = {pol_sha_lit}
+os.chmod(vm_token, 0o600)
+os.environ["HF_TOKEN"] = pathlib.Path(vm_token).read_text().strip()
 from huggingface_hub import snapshot_download
-snapshot_download("{data_repo}", repo_type="dataset", local_dir="{VM_DATA}",
-                  allow_patterns=["streams/{stream}/*", "val/*", "tooling/**", "manifest-{stream}.json"])
-import hashlib
-m = json.loads(pathlib.Path("{VM_DATA}/manifest-{stream}.json").read_text())
-bad = [r for r, d in m["files"].items()
-       if hashlib.sha256(pathlib.Path("{VM_DATA}", r).read_bytes().replace(b"\\r\\n", b"\\n")).hexdigest() != d]
+snapshot_download({data_repo_lit}, repo_type="dataset", local_dir=str(vm_data),
+                  allow_patterns=[f"streams/{{stream}}/*", "val/*", "tooling/**", f"manifest-{{stream}}.json"])
+m = json.loads((vm_data / f"manifest-{{stream}}.json").read_text())
+if expected_policy_sha is not None:
+    assert m.get("policy_sha256") == expected_policy_sha, f"policy_sha256 mismatch: {{m.get('policy_sha256')}} != {{expected_policy_sha}}"
+root = vm_data.resolve()
+bad = []
+for r, d in m["files"].items():
+    if not isinstance(r, str) or "\\\\" in r or pathlib.PurePosixPath(r).is_absolute() or ".." in pathlib.PurePosixPath(r).parts:
+        bad.append((r, "unsafe-path"))
+        continue
+    fp = (vm_data / r).resolve()
+    if not fp.is_relative_to(root):
+        bad.append((r, "escapes-root"))
+        continue
+    if not fp.is_file():
+        bad.append((r, "missing"))
+        continue
+    if hashlib.sha256(fp.read_bytes().replace(b"\\r\\n", b"\\n")).hexdigest() != d:
+        bad.append((r, "sha-mismatch"))
+# Two-way check: reject unlisted JSONL files under streams/<stream>/ and val/ and unlisted tooling files.
+extra = []
+for sub, pat in ((vm_data / "streams" / stream, "*.jsonl"), (vm_data / "val", "*.jsonl")):
+    if sub.is_dir():
+        for fp in sub.rglob(pat):
+            rel = fp.relative_to(vm_data).as_posix()
+            if rel not in m["files"]:
+                extra.append(rel)
+tooling_dir = vm_data / "tooling"
+if tooling_dir.is_dir() and any(k.startswith("tooling/") for k in m["files"]):
+    for fp in tooling_dir.rglob("*"):
+        if fp.is_file() and "__pycache__" not in fp.parts and fp.suffix != ".pyc":
+            rel = fp.relative_to(vm_data).as_posix()
+            if rel not in m["files"]:
+                extra.append(rel)
 assert not bad, f"manifest mismatch: {{bad}}"
-r = subprocess.run(["pip", "install", "-q", "-r", "{VM_TOOLING}/requirements-colab.txt"], capture_output=True, text=True)
+assert not extra, f"unlisted files in dataset snapshot: {{extra}}"
+r = subprocess.run(["pip", "install", "-q", "-r", f"{{vm_tooling}}/requirements-colab.txt"], capture_output=True, text=True)
 print(r.stdout[-1500:], r.stderr[-1500:])
 assert r.returncode == 0, "pip install failed"
-r = subprocess.run(["python", "-m", "guap_code.train_sft", "--stream", "{stream}", "--data-dir", "{VM_DATA}", "--validate-only"],
-                   cwd="{VM_TOOLING}", capture_output=True, text=True)
+r = subprocess.run(["python", "-m", "guap_code.train_sft", "--stream", stream, "--data-dir", str(vm_data), "--validate-only"],
+                   cwd=vm_tooling, capture_output=True, text=True)
 print(r.stdout[-3000:], r.stderr[-1500:])
 assert r.returncode == 0, "policy validation failed"
 print("GUAP_SETUP_OK", subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"], capture_output=True, text=True).stdout.strip())
@@ -138,8 +195,8 @@ def start_code(a: argparse.Namespace) -> str:
 
     inner = "python -m guap_code.train_sft " + " ".join(shlex.quote(x) for x in train_args(a))
     secs = int(a.max_hours * 3600)
-    shell = (f'cd {VM_TOOLING} && export HF_TOKEN="$(cat {VM_TOKEN})" && '
-             f'timeout --signal=INT --kill-after=300 {secs} {inner} > {VM_LOG} 2>&1; echo $? > {VM_RC}')
+    shell = (f'set -euo pipefail; cd {VM_TOOLING} && export HF_TOKEN="$(cat {VM_TOKEN})" && rm -f {VM_TOKEN}; '
+             f'set +e; timeout --signal=INT --kill-after=300 {secs} {inner} > {VM_LOG} 2>&1; rc=$?; set -e; echo "$rc" > {VM_RC}')
     return f'''
 import subprocess
 p = subprocess.Popen(["nohup", "bash", "-c", {shell!r}], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -193,11 +250,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out-dir", default=str(REPO_ROOT / "outputs" / "colab"))
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args(argv)
-    a.model_repo = a.model_repo or f"adpaolucci/guap-code-{a.stream}-{a.size_tag}"
+    try:
+        validate_run_name(a.run_name)
+        validate_hf_repo(a.data_repo, "--data-repo")
+        a.model_repo = a.model_repo or f"adpaolucci/guap-code-{a.stream}-{a.size_tag}"
+        validate_hf_repo(a.model_repo, "--model-repo")
+    except ValueError as exc:
+        raise SystemExit(str(exc))
     session = a.session or f"gc-{a.stream}-{a.run_name}"[:40]
     colab = Colab(colab_cmd(a.colab_bin or None), session, a.dry_run)
     out_dir = Path(a.out_dir) / a.run_name
     out_dir.mkdir(parents=True, exist_ok=True)
+    policy_path = REPO_ROOT / "config" / "tos-policy.json"
+    expected_policy_sha: str | None = None
+    if policy_path.exists():
+        import hashlib
+        expected_policy_sha = hashlib.sha256(policy_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
     calib: dict[str, Any] = {"run": a.run_name, "stream": a.stream, "gpu": a.gpu, "session": session,
                              "model": a.model, "model_repo": a.model_repo,
@@ -246,15 +314,17 @@ def main(argv: list[str] | None = None) -> int:
             token = get_token()
             if not token:
                 raise SystemExit("No local Hugging Face token (run `hf auth login`).")
-            fd, tmp = tempfile.mkstemp(prefix="hf_", text=True)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    fh.write(token)
-                colab.run("upload", "-s", session, tmp, VM_TOKEN)
-            finally:
-                os.remove(tmp)
+            # Write the token atomically with mode 0600 on the VM without pre-chmod upload exposure.
+            write_tok_py = (
+                f"import os; fd = os.open({VM_TOKEN!r}, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\n"
+                f"with os.fdopen(fd, 'w', encoding='utf-8') as fh: fh.write({token!r})\n"
+                "print('GUAP_TOKEN_OK')\n"
+            )
+            tok_out = colab.exec_py(write_tok_py, timeout=120)
+            if "GUAP_TOKEN_OK" not in tok_out:
+                raise RuntimeError("Failed to stage HF token securely on VM")
 
-        out = colab.exec_py(setup_code(a.stream, a.data_repo), timeout=3600)
+        out = colab.exec_py(setup_code(a.stream, a.data_repo, expected_policy_sha), timeout=3600)
         print(out[-2500:], flush=True)
         if not a.dry_run and "GUAP_SETUP_OK" not in out:
             raise RuntimeError("VM setup did not report GUAP_SETUP_OK")
@@ -266,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
             time.sleep(max(60.0, a.poll_minutes * 60))
             status = parse_poll(colab.exec_py(POLL_CODE, check=False, timeout=300))
             u = sample("poll")
-            spent = (before.get("balance") or 0) - (u.get("balance") or 0) if before.get("balance") and u.get("balance") else None
+            spent = (before["balance"] - u["balance"]) if (before.get("balance") is not None and u.get("balance") is not None) else None
             print(f"[poll {round((time.time()-t0)/60)}m] alive={status.get('alive')} rc={status.get('rc')} "
                   f"cu_spent={spent}\n{status.get('tail', '')[-600:]}", flush=True)
             if status.get("alive") is False or status.get("rc") is not None:
@@ -293,8 +363,15 @@ def main(argv: list[str] | None = None) -> int:
         metrics_path = out_dir / "run_metrics.json"
         if metrics_path.exists():
             calib["metrics"] = json.loads(metrics_path.read_text(encoding="utf-8"))
-        return 0 if (status.get("rc") in (None, "0") or a.dry_run) else 1
+        if a.dry_run:
+            return 0
+        return 0 if (status.get("rc") == "0" and not calib.get("stopped_reason")) else 1
     finally:
+        if created and not a.dry_run:
+            try:
+                colab.exec_py(f"import os; os.path.exists({VM_TOKEN!r}) and os.remove({VM_TOKEN!r})", check=False, timeout=60)
+            except Exception:
+                pass
         if created and not a.keep:
             try:
                 colab.run("stop", "-s", session, check=False, timeout=600)

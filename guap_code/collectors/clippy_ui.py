@@ -125,6 +125,8 @@ def main(argv: list[str] | None = None) -> int:
     commit = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     out, val_out = Path(args.out), Path(args.val_out) if args.val_out else None
     out.parent.mkdir(parents=True, exist_ok=True)
+    if val_out:
+        val_out.parent.mkdir(parents=True, exist_ok=True)
     n_train = n_val = n_fix = 0
     with out.open("w", encoding="utf-8", newline="\n") as ft:
         fv = val_out.open("w", encoding="utf-8", newline="\n") if val_out else None

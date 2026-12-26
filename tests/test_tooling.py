@@ -38,6 +38,15 @@ class ChatTemplateTests(unittest.TestCase):
         rec = {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}]}
         self.assertIn("<|turn>model", render_record(rec, FakeGemma4Tokenizer()))
 
+    def test_render_raises_on_tool_template_failure(self):
+        class BrokenTok:
+            def apply_chat_template(self, *a, **kw):
+                raise ValueError("boom")
+        rec = {"tools": [{"type": "function", "function": {"name": "f"}}],
+               "messages": [{"role": "user", "content": "hi"}]}
+        with self.assertRaises(RuntimeError):
+            render_record(rec, BrokenTok())
+
 
 class NoticeTests(unittest.TestCase):
     def test_gemma4_notice_and_license(self):
@@ -49,6 +58,59 @@ class NoticeTests(unittest.TestCase):
             self.assertIn("Stream B", notice)
             self.assertIn("teacher:deepseek-ai/DeepSeek-R1: MIT", notice)
             self.assertIn("Apache License", (out / "LICENSE").read_text(encoding="utf-8"))
+
+    def test_non_gemma4_does_not_copy_apache_license(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            write_model_notice(out, "example/other-model", "A", "t", {})
+            self.assertFalse((out / "LICENSE").exists())
+
+
+class SecurityHelperTests(unittest.TestCase):
+    def test_checkpoint_index_traversal_rejected(self):
+        from guap_code.train_sft import validate_checkpoint_index_files
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "model.safetensors.index.json").write_text(
+                json.dumps({"weight_map": {"w": "../secret.safetensors"}}), encoding="utf-8"
+            )
+            with self.assertRaises(RuntimeError):
+                validate_checkpoint_index_files(root)
+            (root / "model.safetensors.index.json").write_text(
+                json.dumps({"weight_map": {"w": "model-00001-of-00001.safetensors"}}), encoding="utf-8"
+            )
+            validate_checkpoint_index_files(root)
+
+    def test_hf_stage_rejects_duplicate_basenames_and_hashes_tooling(self):
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        import argparse
+        import hf_stage  # noqa: E402
+        with tempfile.TemporaryDirectory() as d:
+            d1, d2 = Path(d) / "d1", Path(d) / "d2"
+            d1.mkdir()
+            d2.mkdir()
+            rec = json.dumps({
+                "messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}],
+                "metadata": {"source_id": "rust-lang/rust:tests/ui", "license": "MIT-OR-Apache-2.0"},
+            }) + "\n"
+            f1, f2 = d1 / "train.jsonl", d2 / "train.jsonl"
+            f1.write_text(rec, encoding="utf-8")
+            f2.write_text(rec, encoding="utf-8")
+            orig = hf_stage.load_secret_detector
+            hf_stage.load_secret_detector = lambda _: (lambda _: [])
+            try:
+                dup_args = argparse.Namespace(stream="A", inputs=[str(f1), str(f2)], val=None, repo="x/y",
+                                              policy=None, guap_ai="unused", no_tooling=False, dry_run=True)
+                res = hf_stage.stage(dup_args)
+                self.assertFalse(res["ok"])
+                self.assertTrue(any("duplicate input basename" in e for e in res["errors"]))
+                ok_args = argparse.Namespace(stream="A", inputs=[str(f1)], val=None, repo="x/y",
+                                             policy=None, guap_ai="unused", no_tooling=False, dry_run=True)
+                res_ok = hf_stage.stage(ok_args)
+                self.assertTrue(res_ok["ok"], res_ok.get("errors"))
+                self.assertIn("tooling/requirements-colab.txt", res_ok["manifest"]["files"])
+            finally:
+                hf_stage.load_secret_detector = orig
 
 
 class ToolingTests(unittest.TestCase):

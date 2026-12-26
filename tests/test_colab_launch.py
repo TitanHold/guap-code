@@ -1,5 +1,6 @@
 import argparse
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -23,15 +24,33 @@ class ColabLaunchTests(unittest.TestCase):
             compile(code, "<vm>", "exec")
 
     def test_vm_setup_guards_drive_and_validates(self):
-        code = L.setup_code("B", "x/y")
+        code = L.setup_code("B", "x/y", "deadbeef")
         self.assertIn('os.path.ismount("/content/drive")', code)
         self.assertIn("--validate-only", code)
-        self.assertIn("streams/B/*", code)
+        self.assertIn('"B"', code)
+        self.assertIn('"x/y"', code)
+        self.assertIn('"deadbeef"', code)
+        self.assertIn("unlisted files", code)
+        with self.assertRaises(ValueError):
+            L.setup_code("A", 'x/y"); import os; #')
+
+    def test_validators_reject_injection_and_traversal(self):
+        self.assertEqual(L.validate_run_name("pilot-e4b_1.0"), "pilot-e4b_1.0")
+        for bad in ("../escape", "a/b", "run; id", "a..b", ""):
+            with self.assertRaises(ValueError):
+                L.validate_run_name(bad)
+        self.assertEqual(L.validate_hf_repo("owner/repo-1.0"), "owner/repo-1.0")
+        for bad in ("noslash", "a/b/c", "a/../b", 'a/b"'):
+            with self.assertRaises(ValueError):
+                L.validate_hf_repo(bad)
 
     def test_start_code_has_hard_timeout_and_no_inline_token(self):
         code = L.start_code(ns(max_hours=1.5))
         self.assertIn("timeout --signal=INT --kill-after=300 5400", code)
         self.assertIn("$(cat /content/.hf_token)", code)
+        self.assertIn("rm -f /content/.hf_token", code)
+        self.assertIn("set +e; timeout", code)
+        self.assertIn('rc=$?; set -e; echo "$rc" > /content/train.rc', code)
         self.assertIn("--resume", code)
         self.assertNotIn("hf_", code.replace("/content/.hf_token", ""))
 
@@ -52,10 +71,11 @@ class ColabLaunchTests(unittest.TestCase):
         self.assertIsNone(L.parse_poll("garbage")["alive"])
 
     def test_dry_run_end_to_end(self):
-        rc = L.main(["--stream", "A", "--run-name", "unit-dry", "--dry-run", "--colab-bin", "colab",
-                     "--out-dir", str(REPO_ROOT / "outputs" / "test-dry")])
-        self.assertEqual(rc, 0)
-        self.assertTrue((REPO_ROOT / "outputs" / "test-dry" / "unit-dry" / "calibration.json").exists())
+        with tempfile.TemporaryDirectory() as d:
+            rc = L.main(["--stream", "A", "--run-name", "unit-dry", "--dry-run", "--colab-bin", "colab",
+                         "--out-dir", d])
+            self.assertEqual(rc, 0)
+            self.assertTrue((Path(d) / "unit-dry" / "calibration.json").exists())
 
 
 if __name__ == "__main__":

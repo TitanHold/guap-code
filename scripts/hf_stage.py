@@ -59,6 +59,19 @@ def stage(args: argparse.Namespace) -> dict[str, Any]:
     vals = [Path(p) for p in (args.val or [])]
     errors: list[str] = []
     reports = []
+    # Detect duplicate basenames before copying so no shard is silently overwritten.
+    seen_inputs: dict[str, Path] = {}
+    for f in inputs:
+        if f.name in seen_inputs:
+            errors.append(f"duplicate input basename {f.name!r}: {seen_inputs[f.name]} and {f}")
+        else:
+            seen_inputs[f.name] = f
+    seen_vals: dict[str, Path] = {}
+    for f in vals:
+        if f.name in seen_vals:
+            errors.append(f"duplicate val basename {f.name!r}: {seen_vals[f.name]} and {f}")
+        else:
+            seen_vals[f.name] = f
     for f in inputs + vals:
         if not f.exists():
             errors.append(f"missing input {f}")
@@ -98,6 +111,11 @@ def stage(args: argparse.Namespace) -> dict[str, Any]:
                 elif src.exists():
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(src, dst)
+            tooling_root = staging / "tooling"
+            if tooling_root.exists():
+                for tf in sorted(p for p in tooling_root.rglob("*") if p.is_file()):
+                    rel = tf.relative_to(staging).as_posix()
+                    manifest["files"][rel] = sha256_lf(tf)
         manifest_name = f"manifest-{args.stream}.json"
         (staging / manifest_name).write_text(json.dumps(manifest, indent=2), encoding="utf-8", newline="\n")
         summary["manifest"] = manifest

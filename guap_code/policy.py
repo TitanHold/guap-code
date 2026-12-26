@@ -122,16 +122,37 @@ def validate_path(path: Path | str, policy: Policy, label: str = "input") -> lis
     return []
 
 
+_TRUSTED_GENERATOR_ORGS = ("unsloth/", "google/")
+
+
 def _is_guap_synthetic(obj: dict[str, Any], policy: Policy) -> bool:
     sid = policy.guap_synthetic_source_id
-    if obj.get("provenance") == sid or obj.get("source_id") == sid or _meta(obj).get("source_id") == sid:
-        return True
-    tools, msgs = obj.get("tools"), obj.get("messages")
-    return isinstance(tools, list) and bool(tools) and isinstance(msgs, list) and bool(msgs)
+    if _get(obj, "teacher_model") or _get(obj, "generator"):
+        return False
+    return obj.get("provenance") == sid or obj.get("source_id") == sid or _meta(obj).get("source_id") == sid
+
+
+def _matches_prefix_boundary(value: str, prefix: str) -> bool:
+    return value == prefix or value.startswith((f"{prefix}-", f"{prefix}_", f"{prefix}."))
+
+
+def _is_allowed_self_generator(gen: str, allowlist: tuple[str, ...]) -> bool:
+    if not gen:
+        return False
+    for allowed in allowlist:
+        if "/" in allowed:
+            if _matches_prefix_boundary(gen, allowed):
+                return True
+        else:
+            if _matches_prefix_boundary(gen, allowed):
+                return True
+            if any(_matches_prefix_boundary(gen, f"{org}{allowed}") for org in _TRUSTED_GENERATOR_ORGS):
+                return True
+    return False
 
 
 def record_class(obj: dict[str, Any], policy: Policy) -> str:
-    """Classify a record. An explicit metadata.record_class wins; otherwise infer conservatively."""
+    """Classify a record. Explicit metadata.record_class is checked against provenance fields in validate_record."""
     explicit = _get(obj, "record_class")
     if isinstance(explicit, str) and explicit.strip():
         return explicit.strip()
@@ -139,7 +160,7 @@ def record_class(obj: dict[str, Any], policy: Policy) -> str:
         return DISTILL
     if _get(obj, "generator"):
         return SELF_GEN
-    if _get(obj, "source_id") is None and _get(obj, "license") is None and _is_guap_synthetic(obj, policy):
+    if _is_guap_synthetic(obj, policy):
         return GUAP_SYNTH
     return HUMAN
 
@@ -178,9 +199,26 @@ def validate_record(obj: Any, policy: Policy, stream: str, label: str = "record"
         errors.append(f"{where}: record_class {rc!r} is not allowed in stream {stream}")
 
     # 3. Positive allowlist per class.
+    if rc in (GUAP_SYNTH, HUMAN) and (_get(obj, "teacher_model") or _get(obj, "generator")):
+        errors.append(
+            f"{where}: record_class {rc!r} cannot carry 'teacher_model' or 'generator' provenance metadata"
+        )
+
     if rc == GUAP_SYNTH:
         if not _is_guap_synthetic(obj, policy):
-            errors.append(f"{where}: claims {GUAP_SYNTH} but is not a GUAP MCP schema-synthesis record")
+            errors.append(
+                f"{where}: claims {GUAP_SYNTH} without explicit provenance/source_id {policy.guap_synthetic_source_id!r}"
+            )
+        sid = _get(obj, "source_id")
+        if sid is not None and sid != policy.guap_synthetic_source_id:
+            errors.append(
+                f"{where}: {GUAP_SYNTH} record has conflicting source_id {sid!r}"
+            )
+        lic = _get(obj, "license")
+        if lic is not None and (not isinstance(lic, str) or lic not in policy.allowed_licenses):
+            errors.append(
+                f"{where}: {GUAP_SYNTH} record has non-allowlisted license {lic!r}"
+            )
         return errors
 
     sid, lic = _get(obj, "source_id"), _get(obj, "license")
@@ -191,7 +229,7 @@ def validate_record(obj: Any, policy: Policy, stream: str, label: str = "record"
 
     if rc == SELF_GEN:
         gen = str(_get(obj, "generator") or "").lower()
-        if not any(gen.startswith(a) or f"/{a}" in gen for a in policy.allowed_self_generators):
+        if not _is_allowed_self_generator(gen, policy.allowed_self_generators):
             errors.append(f"{where}: self-generated record generator {gen!r} is not an allowed student base model")
         verifier = _get(obj, "verifier")
         if verifier not in policy.allowed_verifiers:
@@ -202,7 +240,7 @@ def validate_record(obj: Any, policy: Policy, stream: str, label: str = "record"
     if rc == DISTILL:
         teacher = str(_get(obj, "teacher_model") or "")
         teachers = policy.allowed_teachers
-        match = next((t for t in teachers if teacher == t or teacher.startswith(t)), None)
+        match = next((t for t in teachers if _matches_prefix_boundary(teacher, t)), None)
         if match is None:
             errors.append(f"{where}: teacher_model {teacher!r} is not an allowlisted open-weight teacher")
         elif _get(obj, "teacher_license") != teachers[match]:
