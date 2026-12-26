@@ -49,6 +49,8 @@ class ColabLaunchTests(unittest.TestCase):
         self.assertIn("timeout --signal=INT --kill-after=300 5400", code)
         self.assertIn("$(cat /content/.hf_token)", code)
         self.assertIn("rm -f /content/.hf_token", code)
+        self.assertIn("set +e; timeout", code)
+        self.assertIn('rc=$?; set -e; echo "$rc" > /content/train.rc', code)
         self.assertIn("--resume", code)
         self.assertNotIn("hf_", code.replace("/content/.hf_token", ""))
 

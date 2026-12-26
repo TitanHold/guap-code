@@ -195,8 +195,8 @@ def start_code(a: argparse.Namespace) -> str:
 
     inner = "python -m guap_code.train_sft " + " ".join(shlex.quote(x) for x in train_args(a))
     secs = int(a.max_hours * 3600)
-    shell = (f'set -euo pipefail; cd {VM_TOOLING} && export HF_TOKEN="$(cat {VM_TOKEN})" && rm -f {VM_TOKEN} && '
-             f'timeout --signal=INT --kill-after=300 {secs} {inner} > {VM_LOG} 2>&1; echo $? > {VM_RC}')
+    shell = (f'set -euo pipefail; cd {VM_TOOLING} && export HF_TOKEN="$(cat {VM_TOKEN})" && rm -f {VM_TOKEN}; '
+             f'set +e; timeout --signal=INT --kill-after=300 {secs} {inner} > {VM_LOG} 2>&1; rc=$?; set -e; echo "$rc" > {VM_RC}')
     return f'''
 import subprocess
 p = subprocess.Popen(["nohup", "bash", "-c", {shell!r}], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
