@@ -8,6 +8,7 @@ Keep behaviour in sync when either side changes.
 from __future__ import annotations
 
 import json
+import warnings
 from typing import Any
 
 
@@ -106,17 +107,24 @@ def render_record(record: dict[str, Any], tokenizer: Any) -> str:
     """Render a chat/tool-calling record with the model's native Jinja chat template."""
     messages = _normalize_messages(record["messages"])
     tools = record.get("tools")
+    has_tools = isinstance(tools, list) and bool(tools)
+    has_tool_calls = any(isinstance(m.get("tool_calls"), list) and bool(m["tool_calls"]) for m in messages)
     inner = getattr(tokenizer, "tokenizer", None)
     candidates = [tokenizer] + ([inner] if inner is not None else [])
-    if isinstance(tools, list) and tools:
+    last_err: Exception | None = None
+    if has_tools:
         for tok in candidates:
             try:
                 return tok.apply_chat_template(messages, tools=tools, tokenize=False, add_generation_prompt=False)
-            except Exception:
-                pass
+            except Exception as exc:
+                last_err = exc
+        raise RuntimeError(f"Failed to render tool-calling record with native chat template: {last_err}") from last_err
     for tok in candidates:
         try:
             return tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=False)
-        except Exception:
-            pass
+        except Exception as exc:
+            last_err = exc
+    if has_tool_calls:
+        raise RuntimeError(f"Failed to render record containing tool_calls with native chat template: {last_err}") from last_err
+    warnings.warn(f"Native chat template failed ({last_err}); falling back to plain ChatML.", RuntimeWarning, stacklevel=2)
     return _chatml(record)

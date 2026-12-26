@@ -46,6 +46,8 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(P.validate_record(human(generator="gemma-4-e4b", verifier="cargo-clippy", verdict="fail"), POL, "A"))
         self.assertTrue(P.validate_record(human(generator="gemma-4-e4b", verifier="vibes", verdict="pass"), POL, "A"))
         self.assertTrue(P.validate_record(human(generator="qwen3-8b", verifier="cargo-check", verdict="pass"), POL, "A"))
+        # Untrusted org namespaces must not match unanchored substring `/gemma-4`.
+        self.assertTrue(P.validate_record(human(generator="untrusted/gemma-4-proprietary", verifier="cargo-clippy", verdict="pass"), POL, "A"))
 
     def test_distill_only_in_stream_b(self):
         rec = human(teacher_model="deepseek-ai/DeepSeek-R1", teacher_license="MIT")
@@ -57,17 +59,37 @@ class PolicyTests(unittest.TestCase):
     def test_distill_teacher_allowlist_and_license(self):
         self.assertTrue(P.validate_record(human(teacher_model="some/unknown-model", teacher_license="MIT"), POL, "B"))
         self.assertTrue(P.validate_record(human(teacher_model="deepseek-ai/DeepSeek-R1", teacher_license="Apache-2.0"), POL, "B"))
+        # Unanchored prefix without delimiter boundary must be rejected.
+        self.assertTrue(P.validate_record(human(teacher_model="deepseek-ai/DeepSeek-R1evil", teacher_license="MIT"), POL, "B"))
+        self.assertEqual(P.validate_record(human(teacher_model="deepseek-ai/DeepSeek-R1-Distill", teacher_license="MIT"), POL, "B"), [])
 
     def test_explicit_record_class_cannot_dodge_stream(self):
         rec = human(record_class="open_weight_distill", teacher_model="deepseek-ai/DeepSeek-R1", teacher_license="MIT")
         self.assertTrue(P.validate_record(rec, POL, "A"))
         self.assertTrue(P.validate_record(human(record_class="made_up"), POL, "A"))
+        # Explicit guap_mcp_schema_synthesis cannot mask teacher_model or generator.
+        spoofed = {
+            "tools": [{"type": "function", "function": {"name": "x"}}],
+            "messages": [{"role": "user", "content": "q"}],
+            "metadata": {"record_class": P.GUAP_SYNTH, "source_id": P.GUAP_SYNTH, "teacher_model": "some/teacher"},
+        }
+        self.assertTrue(P.validate_record(spoofed, POL, "A"))
 
     def test_guap_synthetic_records(self):
-        rec = {"tools": [{"type": "function", "function": {"name": "x"}}],
-               "messages": [{"role": "user", "content": "q"}]}
-        self.assertEqual(P.record_class(rec, POL), P.GUAP_SYNTH)
-        self.assertEqual(P.validate_record(rec, POL, "A"), [])
+        # Tool-calling records without explicit source_id/provenance must be rejected.
+        implicit = {"tools": [{"type": "function", "function": {"name": "x"}}],
+                    "messages": [{"role": "user", "content": "q"}]}
+        self.assertNotEqual(P.record_class(implicit, POL), P.GUAP_SYNTH)
+        self.assertTrue(P.validate_record(implicit, POL, "A"))
+        # Explicit provenance/source_id passes.
+        explicit = {"provenance": P.GUAP_SYNTH,
+                    "tools": [{"type": "function", "function": {"name": "x"}}],
+                    "messages": [{"role": "user", "content": "q"}]}
+        self.assertEqual(P.record_class(explicit, POL), P.GUAP_SYNTH)
+        self.assertEqual(P.validate_record(explicit, POL, "A"), [])
+        # Conflicting license or source_id on explicit GUAP_SYNTH is rejected.
+        bad_lic = dict(explicit, metadata={"record_class": P.GUAP_SYNTH, "license": "Proprietary"})
+        self.assertTrue(P.validate_record(bad_lic, POL, "A"))
 
     def test_forbidden_paths(self):
         for bad in ("/content/drive/MyDrive/train.jsonl", "G:/My Drive/x.jsonl",
