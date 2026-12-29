@@ -73,9 +73,9 @@ def validate_checkpoint_index_files(directory: Path) -> None:
     root = directory.resolve()
     for idx_path in directory.rglob("*.index.json"):
         data = json.loads(idx_path.read_text(encoding="utf-8"))
-        wmap = data.get("weight_map")
-        if not isinstance(wmap, dict):
+        if not isinstance(data, dict) or not isinstance(data.get("weight_map"), dict):
             raise RuntimeError(f"Invalid weight_map in {idx_path}: expected JSON object")
+        wmap = data["weight_map"]
         for tensor, shard in wmap.items():
             if (
                 not isinstance(shard, str)
@@ -170,6 +170,12 @@ def _pull_last_checkpoint(repo: str, out_dir: Path) -> Path | None:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.train_limit < 0:
+        raise SystemExit(f"Invalid --train-limit {args.train_limit}: must be >= 0")
+    if args.val_limit < 0:
+        raise SystemExit(f"Invalid --val-limit {args.val_limit}: must be >= 0")
+    if args.max_seq_length <= 0:
+        raise SystemExit(f"Invalid --max-seq-length {args.max_seq_length}: must be > 0")
     validate_run_name(args.run_name)
     if args.hub_model_repo:
         validate_hf_repo(args.hub_model_repo, "--hub-model-repo")
@@ -223,13 +229,13 @@ def main(argv: list[str] | None = None) -> int:
         "base_model": args.model,
         "model_revision": model_revision,
         "policy_sha256": policy.sha256(),
-        "files": {str(f.relative_to(data_dir)): sha256_lf(f) for f in train_files + val_files},
+        "files": {f.relative_to(data_dir).as_posix(): sha256_lf(f) for f in train_files + val_files},
         "train_records": len(train_raw),
         "val_records": len(val_raw),
         "classes": {r["path"]: r["classes"] for r in report["files"]},
         "attributions": attributions,
     }
-    (out_dir / "provenance.json").write_text(json.dumps(provenance, indent=2), encoding="utf-8")
+    (out_dir / "provenance.json").write_text(json.dumps(provenance, indent=2), encoding="utf-8", newline="\n")
 
     gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
     print(f"[train] GPU={gpu} model={args.model} rev={model_revision or 'default'} 4bit={args.load_in_4bit} ctx={args.max_seq_length}", flush=True)
@@ -305,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     model.save_pretrained(str(final_dir))
     tokenizer.save_pretrained(str(final_dir))
     write_model_notice(final_dir, args.model, args.stream, args.run_name, attributions)
-    (final_dir / "provenance.json").write_text(json.dumps(provenance, indent=2), encoding="utf-8")
+    (final_dir / "provenance.json").write_text(json.dumps(provenance, indent=2), encoding="utf-8", newline="\n")
 
     steps = int(getattr(result, "global_step", 0) or trainer.state.global_step)
     seqs = steps * args.batch_size * args.grad_accum
@@ -324,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
         "train_loss": getattr(result, "training_loss", None),
         "resumed_from": str(resume_from) if resume_from else None,
     }
-    (final_dir / "run_metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+    (final_dir / "run_metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8", newline="\n")
     print(json.dumps({"metrics": metrics}, indent=2), flush=True)
 
     if args.export_gguf:

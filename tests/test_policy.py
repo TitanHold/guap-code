@@ -39,6 +39,10 @@ class PolicyTests(unittest.TestCase):
         for bad in ("claude-3-5-sonnet", "gpt-4o", "gpt-4.1", "chatgpt", "gemini-2.5-pro", "antigravity", "grok-4"):
             errs = P.validate_record(human(teacher_model=bad, teacher_license="MIT"), POL, "B")
             self.assertTrue(any("forbidden provenance" in e for e in errs), bad)
+        top_bad = {"messages": [{"role": "user", "content": "q"}], "verifier": "claude-eval", "provenance": "gemini-gen"}
+        top_errs = P.validate_record(top_bad, POL, "A")
+        self.assertTrue(any("verifier" in e for e in top_errs))
+        self.assertTrue(any("provenance" in e for e in top_errs))
 
     def test_self_generated_requires_verifier_pass(self):
         ok = human(generator="unsloth/gemma-4-E4B-it", verifier="cargo-clippy", verdict="pass")
@@ -119,6 +123,14 @@ class PolicyTests(unittest.TestCase):
             a.write_bytes(b"x\r\ny\r\n")
             b.write_bytes(b"x\ny\n")
             self.assertEqual(P.sha256_lf(a), P.sha256_lf(b))
+
+    def test_validate_jsonl_malformed_json_reports_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            bad = Path(d) / "bad.jsonl"
+            bad.write_text("{not valid json\n", encoding="utf-8")
+            rep = P.validate_jsonl(bad, POL, "A")
+            self.assertFalse(rep["ok"])
+            self.assertTrue(any("failed to parse JSONL" in e for e in rep["errors"]))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Workspace Rules: `guap-code`
 
-Sibling of `guap-ai` (Plane 1). Trains open-weight code-analysis models on Colab; ships GGUF to guap-ai's local stack.
+Sibling of the private companion repository `guap-ai`. Trains open-weight code-analysis models on Colab; ships GGUF to its local `llama.cpp` stack.
 
 ## 1. Provenance & ToS (fail closed)
 - `config/tos-policy.json` must stay a **strict superset** of `guap-ai/antigravity/config/tos-policy.json`: run `python scripts/check_policy_parity.py`. Change shared denylists in guap-ai first, then mirror them here.

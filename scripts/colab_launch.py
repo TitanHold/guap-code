@@ -1,9 +1,10 @@
 """Headless Colab launcher for guap-code training runs (Colab CLI, no browser, no Google Drive).
 
-Flow: record compute-unit (CU) usage -> `colab new --gpu <G>` -> upload HF token file -> fetch tooling + data
-from the private HF dataset -> pip install -> policy validation -> start the trainer in the background on
-the VM (wrapped in `timeout` as a VM-side hard cap) -> poll every N minutes (log tail, CU usage, budget
-caps) -> download metrics/logs -> write calibration.json -> `colab stop` (always, unless --keep).
+Flow: record compute-unit (CU) usage -> `colab new --gpu <G>` -> stage HF token atomically (mode 0600)
+via stdin -> fetch tooling + data from the private HF dataset -> pip install -> policy validation ->
+start the trainer in the background on the VM (wrapped in `timeout` as a VM-side hard cap) -> poll
+every N minutes (log tail, CU usage, budget caps) -> download metrics/logs -> write calibration.json
+-> `colab stop` (always, unless --keep).
 
 Never calls `colab drivemount`; the VM setup asserts Drive is not mounted.
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -125,11 +127,11 @@ vm_tooling = {vm_tooling_lit}
 stream = {stream_lit}
 expected_policy_sha = {pol_sha_lit}
 os.chmod(vm_token, 0o600)
-os.environ["HF_TOKEN"] = pathlib.Path(vm_token).read_text().strip()
+os.environ["HF_TOKEN"] = pathlib.Path(vm_token).read_text(encoding="utf-8").strip()
 from huggingface_hub import snapshot_download
 snapshot_download({data_repo_lit}, repo_type="dataset", local_dir=str(vm_data),
                   allow_patterns=[f"streams/{{stream}}/*", "val/*", "tooling/**", f"manifest-{{stream}}.json"])
-m = json.loads((vm_data / f"manifest-{{stream}}.json").read_text())
+m = json.loads((vm_data / f"manifest-{{stream}}.json").read_text(encoding="utf-8"))
 if expected_policy_sha is not None:
     assert m.get("policy_sha256") == expected_policy_sha, f"policy_sha256 mismatch: {{m.get('policy_sha256')}} != {{expected_policy_sha}}"
 root = vm_data.resolve()
@@ -194,24 +196,27 @@ def start_code(a: argparse.Namespace) -> str:
     import shlex
 
     inner = "python -m guap_code.train_sft " + " ".join(shlex.quote(x) for x in train_args(a))
-    secs = int(a.max_hours * 3600)
+    if not math.isfinite(a.max_hours) or a.max_hours <= 0:
+        raise ValueError(f"Invalid max_hours {a.max_hours!r}: must be finite and > 0")
+    secs = max(1, int(a.max_hours * 3600))
     shell = (f'set -euo pipefail; cd {VM_TOOLING} && export HF_TOKEN="$(cat {VM_TOKEN})" && rm -f {VM_TOKEN}; '
              f'set +e; timeout --signal=INT --kill-after=300 {secs} {inner} > {VM_LOG} 2>&1; rc=$?; set -e; echo "$rc" > {VM_RC}')
     return f'''
 import subprocess
 p = subprocess.Popen(["nohup", "bash", "-c", {shell!r}], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
-open("{VM_PID}", "w").write(str(p.pid))
+with open("{VM_PID}", "w", encoding="utf-8") as _pid_fh:
+    _pid_fh.write(str(p.pid))
 print("GUAP_STARTED", p.pid)
 '''
 
 
 POLL_CODE = f'''
 import os, json, pathlib
-pid = int(pathlib.Path("{VM_PID}").read_text())
+pid = int(pathlib.Path("{VM_PID}").read_text(encoding="utf-8"))
 alive = os.path.exists(f"/proc/{{pid}}")
-rc = pathlib.Path("{VM_RC}").read_text().strip() if pathlib.Path("{VM_RC}").exists() else None
-tail = pathlib.Path("{VM_LOG}").read_text(errors="replace")[-1500:] if pathlib.Path("{VM_LOG}").exists() else ""
+rc = pathlib.Path("{VM_RC}").read_text(encoding="utf-8").strip() if pathlib.Path("{VM_RC}").exists() else None
+tail = pathlib.Path("{VM_LOG}").read_text(encoding="utf-8", errors="replace")[-1500:] if pathlib.Path("{VM_LOG}").exists() else ""
 print("GUAP_POLL " + json.dumps({{"alive": alive, "rc": rc, "tail": tail}}))
 '''
 
@@ -255,6 +260,14 @@ def main(argv: list[str] | None = None) -> int:
         validate_hf_repo(a.data_repo, "--data-repo")
         a.model_repo = a.model_repo or f"adpaolucci/guap-code-{a.stream}-{a.size_tag}"
         validate_hf_repo(a.model_repo, "--model-repo")
+        if not math.isfinite(a.max_hours) or a.max_hours <= 0:
+            raise ValueError(f"Invalid --max-hours {a.max_hours!r}: must be finite and > 0")
+        if not math.isfinite(a.max_cu) or a.max_cu < 0:
+            raise ValueError(f"Invalid --max-cu {a.max_cu!r}: must be finite and >= 0")
+        if not math.isfinite(a.poll_minutes) or a.poll_minutes <= 0:
+            raise ValueError(f"Invalid --poll-minutes {a.poll_minutes!r}: must be finite and > 0")
+        if a.max_seq_length <= 0 or a.save_steps <= 0 or a.max_steps == 0:
+            raise ValueError("--max-seq-length and --save-steps must be > 0, and --max-steps must be non-zero")
     except ValueError as exc:
         raise SystemExit(str(exc))
     session = a.session or f"gc-{a.stream}-{a.run_name}"[:40]
@@ -362,7 +375,10 @@ def main(argv: list[str] | None = None) -> int:
             calib.update({"cu_used": used, "cu_per_hour": round(used / max(hours, 1e-6), 2)})
         metrics_path = out_dir / "run_metrics.json"
         if metrics_path.exists():
-            calib["metrics"] = json.loads(metrics_path.read_text(encoding="utf-8"))
+            try:
+                calib["metrics"] = json.loads(metrics_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                calib["metrics_error"] = str(exc)
         if a.dry_run:
             return 0
         return 0 if (status.get("rc") == "0" and not calib.get("stopped_reason")) else 1

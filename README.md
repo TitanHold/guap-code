@@ -83,7 +83,7 @@ $py = "$env:USERPROFILE\.unsloth\studio\unsloth_studio\Scripts\python.exe"   # n
 & $py scripts/colab_launch.py --stream A --gpu A100,H100,G4,L4 --run-name pilot-e4b --max-steps 200 --max-hours 2
 ```
 
-Each run records `colab usage` before, during and after into `outputs/colab/<run>/calibration.json` (compute units used per hour). `--gpu` takes a fallback order, tried in turn when Colab reports no capacity. It enforces `--max-hours` (a `timeout` on the VM plus a local deadline) and an optional `--max-cu` cap, downloads metrics, provenance and the training log, and **always runs `colab stop`** unless `--keep` is passed. The HF token reaches the VM as a file upload, never as executed code, so it stays out of `colab log` history. `colab drivemount` is refused.
+Each run records `colab usage` before, during and after into `outputs/colab/<run>/calibration.json` (compute units used per hour). `--gpu` takes a fallback order, tried in turn when Colab reports no capacity. It enforces `--max-hours` (a `timeout` on the VM plus a local deadline) and an optional `--max-cu` cap, downloads metrics, provenance and the training log, and **always runs `colab stop`** unless `--keep` is passed. The HF token is piped over `colab exec` stdin to create `/content/.hf_token` atomically with mode `0600` (avoiding pre-`chmod` upload exposure), and is deleted as soon as training starts and again in `finally:`. `colab drivemount` is refused.
 
 ## Roadmap
 
@@ -92,4 +92,4 @@ Each run records `colab usage` before, during and after into `outputs/colab/<run
 3. **SFT** for both streams × {E4B, 12B}.
 4. **RL** (GRPO) with verifiable rewards: compiles → clippy-clean → tests pass → sanitizer-clean, with untrusted code run in a sandbox.
 5. **Evals:** PrimeVul paired, Multi-SWE-bench (Rust subset), CWEval, CyberSecEval, a time-split clippy set; A-vs-B comparison report.
-6. GGUF export → guap-ai `local-models.yaml` → `guap-factory` `code_review` MCP tool (hybrid: static analyzers find candidates, the model triages, explains and fixes them).
+6. GGUF export → local `llama.cpp` config → hybrid code-review MCP tool (static analyzers find candidates, the model triages, explains and fixes them).
