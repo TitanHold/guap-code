@@ -53,6 +53,9 @@ class ColabLaunchTests(unittest.TestCase):
         self.assertIn('rc=$?; set -e; echo "$rc" > /content/train.rc', code)
         self.assertIn("--resume", code)
         self.assertNotIn("hf_", code.replace("/content/.hf_token", ""))
+        for bad_hours in (0, -1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                L.start_code(ns(max_hours=bad_hours))
 
     def test_drivemount_forbidden(self):
         c = L.Colab(["colab"], "s", dry_run=True)

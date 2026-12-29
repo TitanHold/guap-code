@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -28,7 +29,14 @@ sys.path.insert(0, str(REPO_ROOT))
 from guap_code.policy import Policy, iter_jsonl, sha256_lf, validate_jsonl  # noqa: E402
 
 DEFAULT_REPO = "adpaolucci/guap-code-data"
+_HF_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}\Z")
 TOOLING = ["guap_code", "config", "licenses", "requirements-colab.txt", "LICENSE", "AGENTS.md", "README.md", ".agents"]
+
+
+def _validate_hf_repo(repo: str) -> str:
+    if not _HF_REPO_RE.match(repo) or ".." in repo:
+        raise SystemExit(f"Invalid --repo {repo!r}: expected 'owner/name' without '..'")
+    return repo
 
 
 def load_secret_detector(guap_ai: Path) -> Callable[[str], list[str]]:
@@ -53,6 +61,7 @@ def scan_file(path: Path, detect: Callable[[str], list[str]]) -> list[str]:
 
 
 def stage(args: argparse.Namespace) -> dict[str, Any]:
+    _validate_hf_repo(args.repo)
     policy = Policy.load(args.policy)
     detect = load_secret_detector(Path(args.guap_ai).resolve())
     inputs = [Path(p) for p in args.inputs]

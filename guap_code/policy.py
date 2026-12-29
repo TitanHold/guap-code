@@ -178,11 +178,12 @@ def validate_record(obj: Any, policy: Policy, stream: str, label: str = "record"
     )
     meta = _meta(obj)
     fields: list[tuple[str, Any]] = [
-        (k, obj.get(k)) for k in ("model", "generator", "teacher_model", "provider", "source", "source_id", "url")
+        (k, obj.get(k))
+        for k in ("model", "generator", "teacher_model", "provider", "source", "source_id", "url", "verifier", "provenance")
     ]
     fields += [
         (f"metadata.{k}", meta.get(k))
-        for k in ("model", "generator", "teacher_model", "provider", "source", "source_id", "url", "verifier")
+        for k in ("model", "generator", "teacher_model", "provider", "source", "source_id", "url", "verifier", "provenance")
     ]
     for field, val in fields:
         if isinstance(val, str) and val.strip() and any(rx.search(val.strip()) for rx in patterns):
@@ -263,16 +264,19 @@ def validate_jsonl(path: Path | str, policy: Policy, stream: str, max_errors: in
     counts: dict[str, int] = {}
     records = 0
     if not errors:
-        for idx, obj in iter_jsonl(p):
-            records += 1
-            rec_errors = validate_record(obj, policy, stream, p.name, idx)
-            if rec_errors:
-                errors.extend(rec_errors)
-                if len(errors) >= max_errors:
-                    break
-            else:
-                rc = record_class(obj, policy)
-                counts[rc] = counts.get(rc, 0) + 1
+        try:
+            for idx, obj in iter_jsonl(p):
+                records += 1
+                rec_errors = validate_record(obj, policy, stream, p.name, idx)
+                if rec_errors:
+                    errors.extend(rec_errors)
+                    if len(errors) >= max_errors:
+                        break
+                else:
+                    rc = record_class(obj, policy)
+                    counts[rc] = counts.get(rc, 0) + 1
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            errors.append(f"{p.name}: failed to parse JSONL ({exc})")
     return {"path": str(p), "stream": stream, "records": records, "classes": counts, "errors": errors, "ok": not errors}
 
 

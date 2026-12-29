@@ -118,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--val-out", default="")
     p.add_argument("--val-pct", type=float, default=3.0)
     args = p.parse_args(argv)
+    if not (0.0 <= args.val_pct <= 100.0):
+        raise SystemExit(f"Invalid --val-pct {args.val_pct!r}: expected value between 0 and 100")
     src = require_verified(SOURCE_ID)
     if src["license"] != LICENSE:
         raise SystemExit(f"License mismatch for {SOURCE_ID}: registry {src['license']!r} vs collector {LICENSE!r}")

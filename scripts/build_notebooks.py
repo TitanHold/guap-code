@@ -160,7 +160,7 @@ print("streams:", streams, "| tooling:", sorted(os.listdir(TOOLING)))
         """
 #@title Verify manifest SHA-256 { display-mode: "form" }
 import hashlib, pathlib
-manifest = json.loads(pathlib.Path(DATA_DIR, f"manifest-{STREAM}.json").read_text())
+manifest = json.loads(pathlib.Path(DATA_DIR, f"manifest-{STREAM}.json").read_text(encoding="utf-8"))
 root = pathlib.Path(DATA_DIR).resolve()
 bad = []
 for rel, digest in manifest["files"].items():
@@ -282,14 +282,14 @@ if rc != 0:
 CU_BALANCE_AFTER = 0.0  #@param {type:"number"}
 metrics_path = pathlib.Path(f"/content/outputs/{RUN_NAME}/final/run_metrics.json")
 assert metrics_path.exists(), "No run_metrics.json: check /content/train.log (or ask agy to diagnose it)."
-metrics = json.loads(metrics_path.read_text())
+metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
 hours = (time.time() - NOTEBOOK_T0) / 3600
 used = CU_BALANCE_BEFORE - CU_BALANCE_AFTER if CU_BALANCE_BEFORE and CU_BALANCE_AFTER else None
 calib = {**metrics, "notebook_hours": round(hours, 3), "cu_used": used,
          "cu_per_hour": round(used / hours, 2) if used else None,
          "cu_per_100_steps": round(used / max(1, metrics["steps"]) * 100, 2) if used else None}
 print(json.dumps(calib, indent=2))
-pathlib.Path("/content/outputs/calibration.json").write_text(json.dumps(calib, indent=2))
+pathlib.Path("/content/outputs/calibration.json").write_text(json.dumps(calib, indent=2), encoding="utf-8")
 from huggingface_hub import HfApi
 HfApi().upload_file(path_or_fileobj="/content/outputs/calibration.json",
                     path_in_repo=f"runs/{RUN_NAME}/calibration.json", repo_id=MODEL_REPO)

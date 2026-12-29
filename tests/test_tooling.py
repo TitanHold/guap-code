@@ -76,6 +76,9 @@ class SecurityHelperTests(unittest.TestCase):
             )
             with self.assertRaises(RuntimeError):
                 validate_checkpoint_index_files(root)
+            (root / "model.safetensors.index.json").write_text(json.dumps([]), encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                validate_checkpoint_index_files(root)
             (root / "model.safetensors.index.json").write_text(
                 json.dumps({"weight_map": {"w": "model-00001-of-00001.safetensors"}}), encoding="utf-8"
             )
@@ -109,6 +112,10 @@ class SecurityHelperTests(unittest.TestCase):
                 res_ok = hf_stage.stage(ok_args)
                 self.assertTrue(res_ok["ok"], res_ok.get("errors"))
                 self.assertIn("tooling/requirements-colab.txt", res_ok["manifest"]["files"])
+                bad_repo = argparse.Namespace(stream="A", inputs=[str(f1)], val=None, repo="../evil",
+                                              policy=None, guap_ai="unused", no_tooling=False, dry_run=True)
+                with self.assertRaises(SystemExit):
+                    hf_stage.stage(bad_repo)
             finally:
                 hf_stage.load_secret_detector = orig
 
