@@ -1,7 +1,6 @@
 {
-  "$comment": "guap-code training-data policy. Strict superset of guap-ai antigravity/config/tos-policy.json (verified by scripts/check_policy_parity.py). Adds code-analysis licenses and two isolated training streams: A (verified, no teacher model) and B (A + open-weight distillation). Consumed by guap_code/policy.py locally and on Colab.",
+  "$comment": "guap-code training-data policy. Defines forbidden paths/provenance, open-license allowlists, record classes, and two isolated training streams: A (verified, no teacher model) and B (A + open-weight distillation). Consumed by guap_code/policy.py locally and on Colab.",
   "version": 1,
-  "upstream": "guap-ai/antigravity/config/tos-policy.json",
   "forbidden_train_path_substrs": [
     ".gemini",
     "antigravity/brain",

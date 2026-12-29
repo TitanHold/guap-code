@@ -9,7 +9,7 @@
 Open-weight **code-analysis** models for GUAP, starting with Rust and covering C/C++, Python, TS/JS, Java and Go.
 Tasks: explaining compiler/clippy diagnostics and proposing fixes, security review (CWE / RustSec), diff and PR review, and refactoring.
 
-Models are trained on **Google Colab** GPUs (Google AI Ultra plan), with data moved through **private Hugging Face repos** (never Google Drive). They ship as **GGUF** files for the containable local `llama.cpp` stack used by the private companion repository `guap-ai`.
+Models are trained on **Google Colab** GPUs (Google AI Ultra plan), with data moved through **private Hugging Face repos** (never Google Drive). They ship as **GGUF** files for local `llama.cpp` inference stacks.
 
 ## Two training streams (cross-verification)
 
@@ -44,15 +44,15 @@ Open it with `Ctrl/Cmd+Shift+P` → *Antigravity CLI*, or **Terminal** → `cd /
 
 ```
 .agents/skills/guap-code-colab/  Antigravity CLI skill for operating training inside Colab
-config/tos-policy.json     Superset of guap-ai's policy + record classes + streams
+config/tos-policy.json     Stream provenance policy, record classes, allowed licenses, and streams
 config/sources.json        Data-source registry (license_verified gate, priorities, eval-only, avoid list)
 guap_code/policy.py        Stream-aware provenance validator (stdlib only)
 guap_code/train_sft.py     Colab Unsloth LoRA SFT trainer (HF checkpoint streaming + resume)
-guap_code/chat_template.py Assistant-only loss delimiter detection (ported from guap-ai)
+guap_code/chat_template.py Self-contained assistant-only loss delimiter detection
 guap_code/notice.py        NOTICE.txt + Apache-2.0 LICENSE for model artifacts
 scripts/hf_stage.py        Validate + secret-scan + upload data/tooling to a private HF dataset repo
 scripts/colab_launch.py    Headless Colab CLI run: provision GPU, train, poll, calibrate compute units, always stop
-scripts/check_policy_parity.py  Check that the policy is still a superset of guap-ai's
+scripts/check_policy_parity.py  Validate tos-policy.json invariants (and optional --upstream baseline superset parity)
 scripts/build_notebooks.py Generates notebooks/*.ipynb from source (CI fails if it's stale)
 notebooks/colab_sft.ipynb  Colab training notebook: GPU presets, policy checks, agy setup, calibration
 ```
@@ -64,10 +64,10 @@ notebooks/colab_sft.ipynb  Colab training notebook: GPU presets, policy checks, 
 python -m unittest discover -s tests -v
 python scripts/check_policy_parity.py
 
-# 2. Stage data (dry run first) into your private HF dataset repo (`--repo <HF_USER>/guap-code-data`). Uses guap-ai's secret scanner from the sibling repo when present.
-$py = "$env:USERPROFILE\.unsloth\studio\unsloth_studio\Scripts\python.exe"   # has huggingface_hub
-& $py scripts/hf_stage.py --stream A --repo <HF_USER>/guap-code-data --inputs <file.jsonl> --dry-run
-& $py scripts/hf_stage.py --stream A --repo <HF_USER>/guap-code-data --inputs <file.jsonl>
+# 2. Stage data (dry run first) into your private HF dataset repo (`--repo <HF_USER>/guap-code-data`).
+#    Uses the built-in standalone secret scanner (or pass --secret-scanner <path> for an external detector).
+python scripts/hf_stage.py --stream A --repo <HF_USER>/guap-code-data --inputs <file.jsonl> --dry-run
+python scripts/hf_stage.py --stream A --repo <HF_USER>/guap-code-data --inputs <file.jsonl>
 
 # 3. Train in Colab (notebook above), or headlessly with the Colab CLI (below).
 ```
@@ -79,8 +79,7 @@ $py = "$env:USERPROFILE\.unsloth\studio\unsloth_studio\Scripts\python.exe"   # h
 ```powershell
 uv tool install google-colab-cli==0.8.1          # installs ~/.local/bin/colab.exe
 & "$env:USERPROFILE\.local\bin\colab.exe" sessions   # one-time browser sign-in (oauth2, token cached in OS keyring)
-$py = "$env:USERPROFILE\.unsloth\studio\unsloth_studio\Scripts\python.exe"   # needs huggingface_hub
-& $py scripts/colab_launch.py --stream A --gpu A100,H100,G4,L4 --run-name pilot-e4b --max-steps 200 --max-hours 2
+uv run --with huggingface_hub python scripts/colab_launch.py --stream A --gpu A100,H100,G4,L4 --run-name pilot-e4b --max-steps 200 --max-hours 2
 ```
 
 Each run records `colab usage` before, during and after into `outputs/colab/<run>/calibration.json` (compute units used per hour). `--gpu` takes a fallback order, tried in turn when Colab reports no capacity. It enforces `--max-hours` (a `timeout` on the VM plus a local deadline) and an optional `--max-cu` cap, downloads metrics, provenance and the training log, and **always runs `colab stop`** unless `--keep` is passed. The HF token is piped over `colab exec` stdin to create `/content/.hf_token` atomically with mode `0600` (avoiding pre-`chmod` upload exposure), and is deleted as soon as training starts and again in `finally:`. `colab drivemount` is refused.

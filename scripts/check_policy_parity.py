@@ -1,35 +1,60 @@
-"""Verify guap-code's policy is a strict superset of guap-ai's tos-policy.json.
+"""Validate guap-code's tos-policy.json invariants and optional upstream baseline parity.
 
-Rules:
-  * every guap-ai forbidden path substring must be present in guap-code
+Rules (when --upstream is supplied):
+  * every upstream forbidden path substring must be present in guap-code
   * forbidden_provenance_regex and guap_synthetic_source_id must be identical
-  * every guap-ai allowed license must be allowed in guap-code
-  * every guap-ai repo_banned_patterns regex must be present in guap-code
+  * every upstream allowed license must be allowed in guap-code
+  * every upstream repo_banned_patterns regex must be present in guap-code
 
-Exit 0 when compliant, 1 on drift, 2 when the guap-ai policy is not found (CI without sibling repo).
+Exit 0 when compliant, 1 on drift or invalid local policy, 2 when an explicit --upstream path is missing.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_UPSTREAM = REPO_ROOT.parent / "guap-ai" / "antigravity" / "config" / "tos-policy.json"
 LOCAL = REPO_ROOT / "config" / "tos-policy.json"
 
 
-def check(upstream: dict, local: dict) -> list[str]:
+def validate_self(local: dict) -> list[str]:
     issues: list[str] = []
+    required = (
+        "forbidden_train_path_substrs",
+        "forbidden_provenance_regex",
+        "allowed_record_licenses",
+        "guap_synthetic_source_id",
+        "streams",
+    )
+    for key in required:
+        if key not in local:
+            issues.append(f"local policy missing required key {key!r}")
+    if "forbidden_provenance_regex" in local:
+        try:
+            re.compile(local["forbidden_provenance_regex"], re.IGNORECASE)
+        except re.error as exc:
+            issues.append(f"invalid forbidden_provenance_regex: {exc}")
+    streams = local.get("streams") or {}
+    if "A" not in streams or "B" not in streams:
+        issues.append("local policy must define both streams 'A' and 'B'")
+    elif "open_weight_distill" in (streams["A"].get("allowed_record_classes") or []):
+        issues.append("stream 'A' must not allow 'open_weight_distill'")
+    return issues
+
+
+def check(upstream: dict, local: dict) -> list[str]:
+    issues = validate_self(local)
     missing_paths = set(upstream["forbidden_train_path_substrs"]) - set(local["forbidden_train_path_substrs"])
     if missing_paths:
         issues.append(f"forbidden_train_path_substrs missing upstream entries: {sorted(missing_paths)}")
     if upstream["forbidden_provenance_regex"] != local["forbidden_provenance_regex"]:
-        issues.append("forbidden_provenance_regex differs from guap-ai")
+        issues.append("forbidden_provenance_regex differs from upstream policy")
     if upstream["guap_synthetic_source_id"] != local["guap_synthetic_source_id"]:
-        issues.append("guap_synthetic_source_id differs from guap-ai")
+        issues.append("guap_synthetic_source_id differs from upstream policy")
     missing_lic = set(upstream["allowed_record_licenses"]) - set(local["allowed_record_licenses"])
     if missing_lic:
         issues.append(f"allowed_record_licenses missing upstream entries: {sorted(missing_lic)}")
@@ -42,16 +67,24 @@ def check(upstream: dict, local: dict) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--upstream", default=str(DEFAULT_UPSTREAM))
+    p.add_argument("--upstream", default="", help="Optional path to an upstream baseline tos-policy.json")
     args = p.parse_args(argv)
+    local = json.loads(LOCAL.read_text(encoding="utf-8"))
+    if not args.upstream:
+        issues = validate_self(local)
+        for i in issues:
+            print(f"ERROR: {i}")
+        print("OK: guap-code tos-policy.json passed self-validation" if not issues else f"FAIL: {len(issues)} issue(s)")
+        return 1 if issues else 0
+
     up_path = Path(args.upstream)
     if not up_path.exists():
-        print(f"SKIP: guap-ai policy not found at {up_path}")
+        print(f"SKIP: upstream policy not found at {up_path}")
         return 2
-    issues = check(json.loads(up_path.read_text(encoding="utf-8")), json.loads(LOCAL.read_text(encoding="utf-8")))
+    issues = check(json.loads(up_path.read_text(encoding="utf-8")), local)
     for i in issues:
         print(f"DRIFT: {i}")
-    print("OK: guap-code policy is a superset of guap-ai" if not issues else f"FAIL: {len(issues)} drift issue(s)")
+    print("OK: guap-code policy is a superset of upstream baseline" if not issues else f"FAIL: {len(issues)} drift issue(s)")
     return 1 if issues else 0
 
 

@@ -1,12 +1,12 @@
 """Validate, secret-scan, and stage guap-code training data to a private Hugging Face dataset repo.
 
-Drive-free transport for Colab: local JSONL -> policy check (per stream) -> guap-ai secret scanner
+Drive-free transport for Colab: local JSONL -> policy check (per stream) -> built-in secret scanner
 -> manifest (LF-normalized SHA-256) -> private HF dataset repo. Also uploads a `tooling/` snapshot
 (guap_code package + config + licenses) so the Colab notebook needs neither Google Drive nor a
 pushed GitHub repo.
 
 Examples:
-  python scripts/hf_stage.py --stream A --inputs ../guap-ai/llama/data/train.jsonl --dry-run
+  python scripts/hf_stage.py --stream A --inputs data/clippy_ui.jsonl --dry-run
   python scripts/hf_stage.py --stream A --inputs data/clippy_ui.jsonl --repo adpaolucci/guap-code-data
 """
 
@@ -32,6 +32,25 @@ DEFAULT_REPO = "adpaolucci/guap-code-data"
 _HF_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}\Z")
 TOOLING = ["guap_code", "config", "licenses", "requirements-colab.txt", "LICENSE", "AGENTS.md", "README.md", ".agents"]
 
+# Standalone built-in high-confidence credential / secret families (no external repo required).
+BUILTIN_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("github_classic_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
+    ("github_fine_grained_pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{20,}\b")),
+    ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")),
+    ("openai_or_anthropic_key", re.compile(r"\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9\-_]{20,}\b")),
+    ("stripe_key", re.compile(r"\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\b")),
+    ("slack_token", re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b")),
+    ("private_key_pem", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----")),
+    ("bearer_jwt", re.compile(r"\bBearer\s+eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
+)
+
+
+def detect_secrets(text: str) -> list[str]:
+    """Scan a serialized record for common secret / credential patterns."""
+    return [label for label, pattern in BUILTIN_SECRET_PATTERNS if pattern.search(text)]
+
 
 def _validate_hf_repo(repo: str) -> str:
     if not _HF_REPO_RE.match(repo) or ".." in repo:
@@ -39,12 +58,13 @@ def _validate_hf_repo(repo: str) -> str:
     return repo
 
 
-def load_secret_detector(guap_ai: Path) -> Callable[[str], list[str]]:
-    """Reuse guap-ai's 20-family secret scanner (single source of truth). Fail closed if missing."""
-    path = guap_ai / "corpus" / "scripts" / "build_dataset.py"
-    if not path.exists():
-        raise SystemExit(f"guap-ai secret scanner not found at {path}; pass --guap-ai <path>")
-    spec = importlib.util.spec_from_file_location("_guap_ai_build_dataset", path)
+def load_secret_detector(scanner_path: Path | None = None) -> Callable[[str], list[str]]:
+    """Return the built-in secret detector, or load an explicit external --secret-scanner module."""
+    if scanner_path is None:
+        return detect_secrets
+    if not scanner_path.exists():
+        raise SystemExit(f"Secret scanner not found at {scanner_path}")
+    spec = importlib.util.spec_from_file_location("_external_secret_scanner", scanner_path)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -63,7 +83,8 @@ def scan_file(path: Path, detect: Callable[[str], list[str]]) -> list[str]:
 def stage(args: argparse.Namespace) -> dict[str, Any]:
     _validate_hf_repo(args.repo)
     policy = Policy.load(args.policy)
-    detect = load_secret_detector(Path(args.guap_ai).resolve())
+    scanner_arg = getattr(args, "secret_scanner", None)
+    detect = load_secret_detector(Path(scanner_arg).resolve() if scanner_arg else None)
     inputs = [Path(p) for p in args.inputs]
     vals = [Path(p) for p in (args.val or [])]
     errors: list[str] = []
@@ -159,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--val", nargs="*")
     p.add_argument("--repo", default=DEFAULT_REPO)
     p.add_argument("--policy", default=None)
-    p.add_argument("--guap-ai", default=str(REPO_ROOT.parent / "guap-ai"))
+    p.add_argument("--secret-scanner", default=None, help="Optional path to external Python module defining detect_secrets()")
     p.add_argument("--no-tooling", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args(argv)

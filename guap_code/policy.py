@@ -1,8 +1,7 @@
 """Stream-aware training-data provenance policy for guap-code.
 
-Mirrors guap-ai `llama/scripts/finetune_unsloth.py` provenance checks (path denylist, forbidden
-provenance regex, positive source_id + license allowlist) and adds record classes and the two
-isolated training streams defined in `config/tos-policy.json`:
+Enforces provenance checks (path denylist, forbidden provenance regex, positive
+source_id + license allowlist) and two isolated training streams defined in `config/tos-policy.json`:
 
 * Stream A (verified): human open-source, GUAP deterministic synthesis, tool-verified self-generation.
 * Stream B (distill): Stream A plus allowlisted open-weight teacher distillation.
@@ -300,5 +299,5 @@ def collect_attributions(records: Iterable[dict[str, Any]], policy: Policy) -> d
 
 
 def sha256_lf(path: Path | str) -> str:
-    """SHA-256 over LF-normalized bytes (cross-OS manifest parity with guap-ai)."""
+    """SHA-256 over LF-normalized bytes for cross-OS manifest parity."""
     return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()

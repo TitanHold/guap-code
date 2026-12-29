@@ -1,8 +1,7 @@
-"""Chat-template helpers for assistant-only loss masking.
+"""Self-contained chat-template helpers for assistant-only loss masking.
 
-Ported from guap-ai `llama/scripts/finetune_unsloth.py` (detect_chat_template_parts /
-render_record_with_template) so the Colab trainer has no dependency on the guap-ai tree.
-Keep behaviour in sync when either side changes.
+Provides differential multi-turn delimiter detection (`detect_chat_template_parts`)
+and native Jinja chat-template rendering (`render_record`) for Colab LoRA SFT.
 """
 
 from __future__ import annotations
