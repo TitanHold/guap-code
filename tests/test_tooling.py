@@ -11,8 +11,6 @@ sys.path.insert(0, str(REPO_ROOT))
 from guap_code.chat_template import detect_chat_template_parts, render_record  # noqa: E402
 from guap_code.notice import write_model_notice  # noqa: E402
 
-GUAP_AI = REPO_ROOT.parent / "guap-ai"
-
 
 class FakeGemma4Tokenizer:
     """Mimics the Gemma 4 turn format closely enough to exercise delimiter detection."""
@@ -103,17 +101,17 @@ class SecurityHelperTests(unittest.TestCase):
             hf_stage.load_secret_detector = lambda _: (lambda _: [])
             try:
                 dup_args = argparse.Namespace(stream="A", inputs=[str(f1), str(f2)], val=None, repo="x/y",
-                                              policy=None, guap_ai="unused", no_tooling=False, dry_run=True)
+                                              policy=None, secret_scanner=None, no_tooling=False, dry_run=True)
                 res = hf_stage.stage(dup_args)
                 self.assertFalse(res["ok"])
                 self.assertTrue(any("duplicate input basename" in e for e in res["errors"]))
                 ok_args = argparse.Namespace(stream="A", inputs=[str(f1)], val=None, repo="x/y",
-                                             policy=None, guap_ai="unused", no_tooling=False, dry_run=True)
+                                             policy=None, secret_scanner=None, no_tooling=False, dry_run=True)
                 res_ok = hf_stage.stage(ok_args)
                 self.assertTrue(res_ok["ok"], res_ok.get("errors"))
                 self.assertIn("tooling/requirements-colab.txt", res_ok["manifest"]["files"])
                 bad_repo = argparse.Namespace(stream="A", inputs=[str(f1)], val=None, repo="../evil",
-                                              policy=None, guap_ai="unused", no_tooling=False, dry_run=True)
+                                              policy=None, secret_scanner=None, no_tooling=False, dry_run=True)
                 with self.assertRaises(SystemExit):
                     hf_stage.stage(bad_repo)
             finally:
@@ -157,12 +155,40 @@ class ToolingTests(unittest.TestCase):
             self.assertIn(item, hf_stage.TOOLING)
             self.assertTrue((REPO_ROOT / item).exists(), item)
 
-    @unittest.skipUnless((GUAP_AI / "antigravity" / "config" / "tos-policy.json").exists(), "guap-ai sibling absent")
-    def test_policy_parity_with_guap_ai(self):
+    def test_no_private_repo_or_host_path_leaks(self):
+        forbidden_repo_token = "guap-" + "ai"
+        for p in REPO_ROOT.rglob("*"):
+            if not p.is_file() or any(part in {".git", "__pycache__"} for part in p.parts):
+                continue
+            if p.suffix not in {".py", ".md", ".json", ".txt", ".yml", ".yaml", ".ipynb"}:
+                continue
+            text = p.read_text(encoding="utf-8", errors="ignore").lower()
+            self.assertNotIn(forbidden_repo_token, text, f"private repo name leaked in {p.relative_to(REPO_ROOT)}")
+
+    def test_policy_parity_self_and_upstream(self):
         r = self._run("scripts/check_policy_parity.py")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with tempfile.TemporaryDirectory() as d:
+            up = Path(d) / "upstream_policy.json"
+            local_pol = json.loads((REPO_ROOT / "config" / "tos-policy.json").read_text(encoding="utf-8"))
+            up.write_text(json.dumps({
+                "forbidden_train_path_substrs": local_pol["forbidden_train_path_substrs"][:2],
+                "forbidden_provenance_regex": local_pol["forbidden_provenance_regex"],
+                "guap_synthetic_source_id": local_pol["guap_synthetic_source_id"],
+                "allowed_record_licenses": ["Apache-2.0", "MIT"],
+                "repo_banned_patterns": local_pol["repo_banned_patterns"][:1],
+            }), encoding="utf-8")
+            r_ok = self._run("scripts/check_policy_parity.py", "--upstream", str(up))
+            self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+            up.write_text(json.dumps({
+                "forbidden_train_path_substrs": ["missing_forbidden_path"],
+                "forbidden_provenance_regex": local_pol["forbidden_provenance_regex"],
+                "guap_synthetic_source_id": local_pol["guap_synthetic_source_id"],
+                "allowed_record_licenses": ["MIT"],
+            }), encoding="utf-8")
+            r_drift = self._run("scripts/check_policy_parity.py", "--upstream", str(up))
+            self.assertEqual(r_drift.returncode, 1, r_drift.stdout + r_drift.stderr)
 
-    @unittest.skipUnless((GUAP_AI / "corpus" / "scripts" / "build_dataset.py").exists(), "guap-ai sibling absent")
     def test_hf_stage_dry_run_blocks_secrets_and_accepts_clean(self):
         with tempfile.TemporaryDirectory() as d:
             clean = Path(d) / "clean.jsonl"

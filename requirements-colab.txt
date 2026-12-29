@@ -1,6 +1,6 @@
 # Colab training stack for guap-code (installed on top of Colab's preinstalled CUDA torch; do NOT reinstall torch).
 #
-# Pins mirror guap-ai llama/requirements-train.txt (advisory review 2026-12-05) minus Windows-only and
+# Reviewed Colab training pins (advisory review 2026-12-05) excluding Windows-only and
 # torch-coupled wheels (torch, xformers, triton-windows), so the pilot starts from a known-good Unsloth combo.
 #
 # Advisory status: transformers is already at 5.25.0 (resolving GHSA-p9cj-vqc4-6qf6 and GHSA-xrqw-3rrv-vx5w).
