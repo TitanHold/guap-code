@@ -17,6 +17,13 @@ python scripts/check_policy_parity.py
 python -m unittest discover -s tests -v
 ```
 
+## Python, Notebook & CI Quality Standards
+
+- **Deterministic Notebook Generation:** Never hand-edit `.ipynb` JSON; update `scripts/build_notebooks.py` and verify reproducibility via `python scripts/build_notebooks.py --check`.
+- **Byte-Compilation & Cross-OS Tests:** Keep `python -m compileall -q guap_code scripts tests`, `scripts/check_policy_parity.py`, and `python -m unittest discover -s tests -v` passing on both Ubuntu and Windows.
+- **Linting, Typing & Dependency Auditing:** Adopt `ruff` (`ruff check` + `ruff format --check`) and `mypy` across `guap_code/`, `scripts/`, and `tests/`, and run `pip-audit` against pinned Colab requirements (`requirements-colab.txt`).
+- **GitHub Actions & Hygiene (`zizmor`):** Maintain BOM-free UTF-8 with LF endings, keep `.github/workflows/*.yml` pinned to full 40-char commit SHAs with `permissions: contents: read` and `persist-credentials: false`, retain CodeQL (`python` + `actions`), and audit workflows with `zizmor`.
+
 ## Security Issues
 
 Do not report security vulnerabilities through public GitHub issues. Follow [`SECURITY.md`](SECURITY.md).
